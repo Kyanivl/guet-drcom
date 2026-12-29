@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -21,9 +22,11 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -46,6 +49,27 @@ using WpfPath = System.Windows.Shapes.Path;
 
 namespace GuetDrcomGui
 {
+    internal static class NativeMethods
+    {
+        public const int GWL_STYLE = -16;
+        public const int WS_MINIMIZEBOX = 0x00020000;
+        public const int WS_SYSMENU = 0x00080000;
+        public static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
+        public static readonly int WM_SHOWME = RegisterWindowMessage("GUET_DRCOM_GUI_SHOW_WINDOW");
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern int RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    }
+
     internal sealed class DrcomConfig
     {
         public string StudentId { get; set; }
@@ -53,6 +77,7 @@ namespace GuetDrcomGui
         public string CarrierName { get; set; }
         public string Account { get; set; }
         public string PasswordEncrypted { get; set; }
+        public bool? MinimizeToTray { get; set; }
     }
 
     internal sealed class NetworkSnapshot
@@ -404,7 +429,7 @@ namespace GuetDrcomGui
             }
         }
 
-        public static void Save(string path, string studentId, string plainPassword, int carrierIndex)
+        public static void Save(string path, string studentId, string plainPassword, int carrierIndex, bool minimizeToTray)
         {
             if (carrierIndex < 0 || carrierIndex >= CarrierNames.Length) carrierIndex = 0;
             string account = studentId + CarrierSuffixes[carrierIndex];
@@ -414,9 +439,29 @@ namespace GuetDrcomGui
                 CarrierId = carrierIndex + 1,
                 CarrierName = CarrierNames[carrierIndex],
                 Account = account,
-                PasswordEncrypted = EncryptPassword(plainPassword)
+                PasswordEncrypted = EncryptPassword(plainPassword),
+                MinimizeToTray = minimizeToTray
             };
 
+            WriteConfigAtomic(path, cfg);
+        }
+
+        public static void TryUpdateMinimizeToTray(string path, bool minimizeToTray)
+        {
+            if (!File.Exists(path)) return;
+            try
+            {
+                string raw = File.ReadAllText(path, Encoding.UTF8);
+                var cfg = Json.Deserialize<DrcomConfig>(raw);
+                if (cfg == null) return;
+                cfg.MinimizeToTray = minimizeToTray;
+                WriteConfigAtomic(path, cfg);
+            }
+            catch { }
+        }
+
+        private static void WriteConfigAtomic(string path, DrcomConfig cfg)
+        {
             string json = FormatPrettyJson(cfg);
             string tmp = path + ".tmp." + Process.GetCurrentProcess().Id;
             try
@@ -438,13 +483,15 @@ namespace GuetDrcomGui
         private static string FormatPrettyJson(DrcomConfig cfg)
         {
             Func<string, string> esc = s => Json.Serialize(s ?? "");
+            bool toTray = cfg.MinimizeToTray.HasValue ? cfg.MinimizeToTray.Value : true;
             var sb = new StringBuilder();
             sb.AppendLine("{");
             sb.AppendLine("  \"StudentId\": " + esc(cfg.StudentId) + ",");
             sb.AppendLine("  \"CarrierId\": " + cfg.CarrierId + ",");
             sb.AppendLine("  \"CarrierName\": " + esc(cfg.CarrierName) + ",");
             sb.AppendLine("  \"Account\": " + esc(cfg.Account) + ",");
-            sb.AppendLine("  \"PasswordEncrypted\": " + esc(cfg.PasswordEncrypted));
+            sb.AppendLine("  \"PasswordEncrypted\": " + esc(cfg.PasswordEncrypted) + ",");
+            sb.AppendLine("  \"MinimizeToTray\": " + (toTray ? "true" : "false"));
             sb.Append("}");
             return sb.ToString();
         }
@@ -504,6 +551,8 @@ namespace GuetDrcomGui
 
         private bool _isBusy;
         private bool _isAutoEnabled;
+        private bool _minimizeToTray = true;
+        private bool _shownTrayTip;
         private bool _isLogExpanded;
         private bool _isPasswordVisible;
         private bool _allowExit;
@@ -549,6 +598,11 @@ namespace GuetDrcomGui
         private Border _autoSwitchThumb;
         private TranslateTransform _autoThumbTransform;
 
+        private Button _traySwitchBtn;
+        private Border _traySwitchTrack;
+        private Border _traySwitchThumb;
+        private TranslateTransform _trayThumbTransform;
+
         private Button _logToggleBtn;
         private Border _logPanel;
         private TextBox _logBox;
@@ -575,6 +629,7 @@ namespace GuetDrcomGui
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             ResizeMode = ResizeMode.NoResize;
             WindowStyle = WindowStyle.None;
+            ShowInTaskbar = true;
             AllowsTransparency = true;
             Background = MediaBrushes.Transparent;
             FontFamily = new MediaFontFamily("Segoe UI, Microsoft YaHei UI, sans-serif");
@@ -583,6 +638,24 @@ namespace GuetDrcomGui
             Opacity = 0;
 
             _appDrawingIcon = CreateAppIcon();
+            try
+            {
+                Icon = Imaging.CreateBitmapSourceFromHIcon(
+                    _appDrawingIcon.Handle,
+                    Int32Rect.Empty,
+                    BitmapSizeOptions.FromEmptyOptions());
+            }
+            catch { }
+
+            SourceInitialized += (s, e) =>
+            {
+                var hwnd = new WindowInteropHelper(this).Handle;
+                int style = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_STYLE);
+                NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_STYLE, style | NativeMethods.WS_MINIMIZEBOX | NativeMethods.WS_SYSMENU);
+                var src = HwndSource.FromHwnd(hwnd);
+                if (src != null) src.AddHook(WndProc);
+            };
+
             BuildUi();
             SetupTrayIcon();
 
@@ -612,14 +685,20 @@ namespace GuetDrcomGui
 
             Closing += (s, e) =>
             {
-                if (!_allowExit)
+                if (!_allowExit && _minimizeToTray)
                 {
                     e.Cancel = true;
                     Hide();
-                    if (_trayIcon != null)
+                    if (!_shownTrayTip && _trayIcon != null)
                     {
-                        _trayIcon.ShowBalloonTip(1800, "GUET Dr.COM", "已最小化到系统托盘，双击图标可恢复界面。", Forms.ToolTipIcon.None);
+                        _shownTrayTip = true;
+                        _trayIcon.ShowBalloonTip(1800, "GUET Dr.COM", "已隐藏到系统托盘，双击图标可恢复界面。", Forms.ToolTipIcon.None);
                     }
+                }
+                else
+                {
+                    CleanupResources();
+                    Application.Current.Shutdown();
                 }
             };
         }
@@ -756,10 +835,10 @@ namespace GuetDrcomGui
 
             // 窗口控制按钮
             var winBtnPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var minBtn = CreateWindowIconButton("—", "最小化到托盘", "#8A8A93", "#F4F4F5", "#27272A");
-            minBtn.Click += (s, e) => Hide();
-            var closeBtn = CreateWindowIconButton("✕", "退出程序", "#8A8A93", "#F87171", "#2A1618");
-            closeBtn.Click += (s, e) => ExitApplication();
+            var minBtn = CreateWindowIconButton("—", "最小化", "#8A8A93", "#F4F4F5", "#27272A");
+            minBtn.Click += (s, e) => WindowState = WindowState.Minimized;
+            var closeBtn = CreateWindowIconButton("✕", "关闭", "#8A8A93", "#F87171", "#2A1618");
+            closeBtn.Click += (s, e) => Close();
             winBtnPanel.Children.Add(minBtn);
             winBtnPanel.Children.Add(closeBtn);
             Grid.SetColumn(winBtnPanel, 1);
@@ -992,7 +1071,7 @@ namespace GuetDrcomGui
             actionGrid.Children.Add(_checkBtn);
             body.Children.Add(actionGrid);
 
-            // 保活卡片
+            // 保活与托盘设置卡片
             var autoCard = new Border
             {
                 CornerRadius = new CornerRadius(7),
@@ -1001,6 +1080,8 @@ namespace GuetDrcomGui
                 BorderBrush = BrushFromHex("#232327"),
                 BorderThickness = new Thickness(1)
             };
+            var settingsStack = new StackPanel();
+
             var autoGrid = new Grid();
             autoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             autoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1026,7 +1107,45 @@ namespace GuetDrcomGui
             _autoSwitchBtn.Click += async (s, e) => await ToggleAutoTaskAsync();
             Grid.SetColumn(_autoSwitchBtn, 1);
             autoGrid.Children.Add(_autoSwitchBtn);
-            autoCard.Child = autoGrid;
+            settingsStack.Children.Add(autoGrid);
+
+            settingsStack.Children.Add(new Border
+            {
+                Height = 1,
+                Background = BrushFromHex("#202024"),
+                Margin = new Thickness(0, 8, 0, 8)
+            });
+
+            var trayGrid = new Grid();
+            trayGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            trayGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var trayLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            trayLeft.Children.Add(new TextBlock
+            {
+                Text = "关闭时隐藏到托盘",
+                FontSize = 12.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = BrushFromHex("#E4E4E7")
+            });
+            trayLeft.Children.Add(new TextBlock
+            {
+                Text = "开启后点关闭按钮不退出程序，常驻右下角托盘",
+                FontSize = 10.5,
+                Foreground = BrushFromHex("#71717A"),
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            trayGrid.Children.Add(trayLeft);
+
+            _traySwitchBtn = CreateToggleSwitch(out _traySwitchTrack, out _traySwitchThumb, out _trayThumbTransform);
+            _traySwitchBtn.Click += (s, e) => ToggleMinimizeToTray();
+            Grid.SetColumn(_traySwitchBtn, 1);
+            trayGrid.Children.Add(_traySwitchBtn);
+            settingsStack.Children.Add(trayGrid);
+            UpdateSwitchVisual(_traySwitchTrack, _traySwitchThumb, _trayThumbTransform, _traySwitchBtn, _minimizeToTray, false,
+                "开启：点击关闭按钮隐藏到托盘", "关闭：点击关闭按钮直接退出");
+
+            autoCard.Child = settingsStack;
             body.Children.Add(autoCard);
 
             rootStack.Children.Add(body);
@@ -1131,16 +1250,28 @@ namespace GuetDrcomGui
             _trayIcon.DoubleClick += (s, e) => Dispatcher.Invoke(ShowMainWindow);
         }
 
-        private void ShowMainWindow()
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            Show();
-            WindowState = WindowState.Normal;
-            Activate();
+            if (msg == NativeMethods.WM_SHOWME)
+            {
+                ShowMainWindow();
+                handled = true;
+            }
+            return IntPtr.Zero;
         }
 
-        private void ExitApplication()
+        private void ShowMainWindow()
         {
-            _allowExit = true;
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            Topmost = true;
+            Topmost = false;
+            Focus();
+        }
+
+        private void CleanupResources()
+        {
             if (_saveFeedbackTimer != null) _saveFeedbackTimer.Stop();
             if (_trayIcon != null)
             {
@@ -1154,8 +1285,12 @@ namespace GuetDrcomGui
                 _appDrawingIcon = null;
             }
             _client.Dispose();
+        }
+
+        private void ExitApplication()
+        {
+            _allowExit = true;
             Close();
-            Application.Current.Shutdown();
         }
 
         private void LoadSavedConfig()
@@ -1180,6 +1315,9 @@ namespace GuetDrcomGui
             int idx = cfg.CarrierId - 1;
             if (idx < 0 || idx >= ConfigStore.CarrierNames.Length) idx = 0;
             SelectCarrier(idx);
+            _minimizeToTray = cfg.MinimizeToTray.HasValue ? cfg.MinimizeToTray.Value : true;
+            UpdateSwitchVisual(_traySwitchTrack, _traySwitchThumb, _trayThumbTransform, _traySwitchBtn, _minimizeToTray, false,
+                "开启：点击关闭按钮隐藏到托盘", "关闭：点击关闭按钮直接退出");
             UpdateAccountPreview();
             AppendLog("已加载本地配置：" + cfg.Account + "（" + cfg.CarrierName + "）");
         }
@@ -1204,7 +1342,7 @@ namespace GuetDrcomGui
 
             try
             {
-                ConfigStore.Save(_configPath, studentId, password, _selectedCarrierIndex);
+                ConfigStore.Save(_configPath, studentId, password, _selectedCarrierIndex, _minimizeToTray);
                 string account = studentId + ConfigStore.CarrierSuffixes[_selectedCarrierIndex];
                 AppendLog("配置已保存（DPAPI 加密）：" + account);
                 if (showToast)
@@ -1433,36 +1571,51 @@ namespace GuetDrcomGui
             UpdateToggleSwitchVisual(enabled, true);
         }
 
+        private void ToggleMinimizeToTray()
+        {
+            _minimizeToTray = !_minimizeToTray;
+            UpdateSwitchVisual(_traySwitchTrack, _traySwitchThumb, _trayThumbTransform, _traySwitchBtn, _minimizeToTray, true,
+                "开启：点击关闭按钮隐藏到托盘", "关闭：点击关闭按钮直接退出");
+            ConfigStore.TryUpdateMinimizeToTray(_configPath, _minimizeToTray);
+            AppendLog(_minimizeToTray ? "已开启：关闭窗口时隐藏到系统托盘。" : "已关闭：关闭窗口时直接退出程序。");
+        }
+
         private void UpdateToggleSwitchVisual(bool on, bool animate)
         {
-            if (_autoSwitchTrack == null || _autoSwitchThumb == null || _autoThumbTransform == null) return;
+            UpdateSwitchVisual(_autoSwitchTrack, _autoSwitchThumb, _autoThumbTransform, _autoSwitchBtn, on, animate,
+                "已启用后台保活，点击关闭", "未启用后台保活，点击开启");
+        }
+
+        private static void UpdateSwitchVisual(Border track, Border thumb, TranslateTransform thumbTransform, Button btn, bool on, bool animate, string onTip, string offTip)
+        {
+            if (track == null || thumb == null || thumbTransform == null) return;
             if (on)
             {
-                _autoSwitchTrack.Background = BrushFromHex("#10B981");
-                _autoSwitchTrack.BorderBrush = BrushFromHex("#10B981");
-                _autoSwitchThumb.Background = BrushFromHex("#FFFFFF");
+                track.Background = BrushFromHex("#10B981");
+                track.BorderBrush = BrushFromHex("#10B981");
+                thumb.Background = BrushFromHex("#FFFFFF");
             }
             else
             {
-                _autoSwitchTrack.Background = BrushFromHex("#27272A");
-                _autoSwitchTrack.BorderBrush = BrushFromHex("#3F3F46");
-                _autoSwitchThumb.Background = BrushFromHex("#A1A1AA");
+                track.Background = BrushFromHex("#27272A");
+                track.BorderBrush = BrushFromHex("#3F3F46");
+                thumb.Background = BrushFromHex("#A1A1AA");
             }
 
-            double targetX = on ? 18.0 : 0.0;
+            double targetX = on ? 17.0 : 0.0;
             if (animate)
             {
                 var slide = new DoubleAnimation(targetX, TimeSpan.FromMilliseconds(160))
                 {
                     EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
                 };
-                _autoThumbTransform.BeginAnimation(TranslateTransform.XProperty, slide);
+                thumbTransform.BeginAnimation(TranslateTransform.XProperty, slide);
             }
             else
             {
-                _autoThumbTransform.X = targetX;
+                thumbTransform.X = targetX;
             }
-            _autoSwitchBtn.ToolTip = on ? "已启用后台保活，点击关闭" : "未启用后台保活，点击开启";
+            if (btn != null) btn.ToolTip = on ? onTip : offTip;
         }
 
         private async Task ToggleAutoTaskAsync()
@@ -1988,7 +2141,7 @@ namespace GuetDrcomGui
             {
                 if (!createdNew)
                 {
-                    MessageBox.Show("GUET Dr.COM 图形界面已在运行（请检查右下角系统托盘图标）。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                    NativeMethods.PostMessage(NativeMethods.HWND_BROADCAST, NativeMethods.WM_SHOWME, IntPtr.Zero, IntPtr.Zero);
                     return;
                 }
 
