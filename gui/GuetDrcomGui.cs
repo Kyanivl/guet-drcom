@@ -81,10 +81,50 @@ namespace GuetDrcomGui
         [DllImport("dwmapi.dll", PreserveSig = true)]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool Shell_NotifyIcon(uint dwMessage, ref NOTIFYICONDATA lpData);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWCP_ROUND = 2;
         public const int DWMWA_BORDER_COLOR = 34;
+
+        public const uint NIM_ADD = 0x00000000;
+        public const uint NIM_MODIFY = 0x00000001;
+        public const uint NIM_DELETE = 0x00000002;
+        public const uint NIF_MESSAGE = 0x00000001;
+        public const uint NIF_ICON = 0x00000002;
+        public const uint NIF_TIP = 0x00000004;
+        public const int WM_TRAYICON = 0x8000 + 1;
+        public const int WM_LBUTTONDBLCLK = 0x0203;
+        public const int WM_RBUTTONUP = 0x0205;
+        public static readonly int WM_TASKBARCREATED = RegisterWindowMessage("TaskbarCreated");
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct NOTIFYICONDATA
+        {
+            public uint cbSize;
+            public IntPtr hWnd;
+            public uint uID;
+            public uint uFlags;
+            public uint uCallbackMessage;
+            public IntPtr hIcon;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string szTip;
+            public uint dwState;
+            public uint dwStateMask;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+            public string szInfo;
+            public uint uTimeoutOrVersion;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+            public string szInfoTitle;
+            public uint dwInfoFlags;
+            public Guid guidItem;
+            public IntPtr hBalloonIcon;
+        }
     }
 
     internal sealed class DrcomConfig
@@ -595,7 +635,6 @@ namespace GuetDrcomGui
         private bool _isBusy;
         private bool _isAutoEnabled;
         private bool _minimizeToTray = true;
-        private bool _shownTrayTip;
         private bool _isLogExpanded;
         private bool _isPasswordVisible;
         private bool _allowExit;
@@ -650,7 +689,10 @@ namespace GuetDrcomGui
         private Border _logPanel;
         private TextBox _logBox;
 
-        private Forms.NotifyIcon _trayIcon;
+        private bool _wndProcHooked;
+        private IntPtr _hwnd;
+        private bool _trayRegistered;
+        private Forms.ContextMenuStrip _trayMenu;
         private DrawingIcon _appDrawingIcon;
 
         public MainWindow()
@@ -700,19 +742,17 @@ namespace GuetDrcomGui
 
             SourceInitialized += (s, e) =>
             {
-                var hwnd = new WindowInteropHelper(this).Handle;
+                EnsureWindowHandleAndHook();
                 int dark = 1;
-                try { NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); } catch { }
+                try { NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); } catch { }
                 int round = NativeMethods.DWMWCP_ROUND;
-                try { NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int)); } catch { }
+                try { NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int)); } catch { }
                 int borderColor = 0x002A2626; // BGR for #26262A
-                try { NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_BORDER_COLOR, ref borderColor, sizeof(int)); } catch { }
-                var src = HwndSource.FromHwnd(hwnd);
-                if (src != null) src.AddHook(WndProc);
+                try { NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_BORDER_COLOR, ref borderColor, sizeof(int)); } catch { }
+                RegisterTrayIcon();
             };
 
             BuildUi();
-            SetupTrayIcon();
 
             _saveFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
             _saveFeedbackTimer.Tick += (s, e) =>
@@ -727,7 +767,7 @@ namespace GuetDrcomGui
 
             Loaded += async (s, e) =>
             {
-                if (_trayIcon != null) _trayIcon.Visible = true;
+                if (!_trayRegistered) RegisterTrayIcon();
                 StartStatusPulse();
                 LoadSavedConfig();
                 RefreshNetworkInfo(false);
@@ -740,13 +780,8 @@ namespace GuetDrcomGui
                 if (!_allowExit && _minimizeToTray)
                 {
                     e.Cancel = true;
-                    if (_trayIcon != null) _trayIcon.Visible = true;
+                    if (!_trayRegistered) RegisterTrayIcon();
                     Hide();
-                    if (!_shownTrayTip && _trayIcon != null)
-                    {
-                        _shownTrayTip = true;
-                        _trayIcon.ShowBalloonTip(1800, "GUET Dr.COM", "已隐藏到系统托盘，双击图标可恢复界面。", Forms.ToolTipIcon.None);
-                    }
                 }
                 else
                 {
@@ -1266,29 +1301,72 @@ namespace GuetDrcomGui
             _statusGlowDot.BeginAnimation(UIElement.OpacityProperty, pulseAnim);
         }
 
-        private void SetupTrayIcon()
+        private void EnsureWindowHandleAndHook()
         {
-            var menu = new Forms.ContextMenuStrip
+            if (_hwnd == IntPtr.Zero)
             {
-                Renderer = new DarkMenuRenderer(),
-                ShowImageMargin = false
-            };
-            menu.Items.Add("显示主窗口", null, (s, e) => ShowMainWindow());
-            menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("连接校园网", null, (s, e) => Dispatcher.InvokeAsync(() => RunLoginAsync()));
-            menu.Items.Add("注销会话", null, (s, e) => Dispatcher.InvokeAsync(() => RunLogoutAsync()));
-            menu.Items.Add("检测状态", null, (s, e) => Dispatcher.InvokeAsync(() => RunCheckAsync(false)));
-            menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("退出", null, (s, e) => Dispatcher.Invoke(ExitApplication));
+                _hwnd = new WindowInteropHelper(this).EnsureHandle();
+            }
+            if (!_wndProcHooked && _hwnd != IntPtr.Zero)
+            {
+                var src = HwndSource.FromHwnd(_hwnd);
+                if (src != null)
+                {
+                    src.AddHook(WndProc);
+                    _wndProcHooked = true;
+                }
+            }
+        }
 
-            _trayIcon = new Forms.NotifyIcon
+        private void RegisterTrayIcon()
+        {
+            EnsureWindowHandleAndHook();
+            if (_hwnd == IntPtr.Zero || _appDrawingIcon == null || _trayRegistered) return;
+            if (_trayMenu == null)
             {
-                Icon = _appDrawingIcon,
-                Text = "GUET Dr.COM 校园网认证",
-                ContextMenuStrip = menu,
-                Visible = true
+                _trayMenu = new Forms.ContextMenuStrip
+                {
+                    Renderer = new DarkMenuRenderer(),
+                    ShowImageMargin = false
+                };
+                _trayMenu.Items.Add("显示主窗口", null, (s, e) => Dispatcher.Invoke(ShowMainWindow));
+                _trayMenu.Items.Add(new Forms.ToolStripSeparator());
+                _trayMenu.Items.Add("连接校园网", null, (s, e) => Dispatcher.InvokeAsync(() => RunLoginAsync()));
+                _trayMenu.Items.Add("注销会话", null, (s, e) => Dispatcher.InvokeAsync(() => RunLogoutAsync()));
+                _trayMenu.Items.Add("检测状态", null, (s, e) => Dispatcher.InvokeAsync(() => RunCheckAsync(false)));
+                _trayMenu.Items.Add(new Forms.ToolStripSeparator());
+                _trayMenu.Items.Add("退出", null, (s, e) => Dispatcher.Invoke(ExitApplication));
+            }
+
+            var nid = new NativeMethods.NOTIFYICONDATA
+            {
+                cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.NOTIFYICONDATA)),
+                hWnd = _hwnd,
+                uID = 1,
+                uFlags = NativeMethods.NIF_MESSAGE | NativeMethods.NIF_ICON | NativeMethods.NIF_TIP,
+                uCallbackMessage = NativeMethods.WM_TRAYICON,
+                hIcon = _appDrawingIcon.Handle,
+                szTip = "GUET Dr.COM 校园网认证"
             };
-            _trayIcon.DoubleClick += (s, e) => Dispatcher.Invoke(ShowMainWindow);
+            _trayRegistered = NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_ADD, ref nid);
+            int trayErr = _trayRegistered ? 0 : Marshal.GetLastWin32Error();
+            if (!_trayRegistered && _logBox != null)
+            {
+                AppendLog(string.Format("[警告] 托盘图标注册失败（Win32 错误码：{0}）", trayErr));
+            }
+        }
+
+        private void UnregisterTrayIcon()
+        {
+            if (_hwnd == IntPtr.Zero || !_trayRegistered) return;
+            var nid = new NativeMethods.NOTIFYICONDATA
+            {
+                cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.NOTIFYICONDATA)),
+                hWnd = _hwnd,
+                uID = 1
+            };
+            NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_DELETE, ref nid);
+            _trayRegistered = false;
         }
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -1297,6 +1375,30 @@ namespace GuetDrcomGui
             {
                 ShowMainWindow();
                 handled = true;
+            }
+            else if (msg == NativeMethods.WM_TASKBARCREATED)
+            {
+                _trayRegistered = false;
+                RegisterTrayIcon();
+                handled = true;
+            }
+            else if (msg == NativeMethods.WM_TRAYICON)
+            {
+                int mouseMsg = lParam.ToInt32() & 0xFFFF;
+                if (mouseMsg == NativeMethods.WM_LBUTTONDBLCLK)
+                {
+                    ShowMainWindow();
+                    handled = true;
+                }
+                else if (mouseMsg == NativeMethods.WM_RBUTTONUP)
+                {
+                    if (_trayMenu != null)
+                    {
+                        NativeMethods.SetForegroundWindow(_hwnd);
+                        _trayMenu.Show(Forms.Control.MousePosition);
+                    }
+                    handled = true;
+                }
             }
             return IntPtr.Zero;
         }
@@ -1314,11 +1416,11 @@ namespace GuetDrcomGui
         private void CleanupResources()
         {
             if (_saveFeedbackTimer != null) _saveFeedbackTimer.Stop();
-            if (_trayIcon != null)
+            UnregisterTrayIcon();
+            if (_trayMenu != null)
             {
-                _trayIcon.Visible = false;
-                _trayIcon.Dispose();
-                _trayIcon = null;
+                _trayMenu.Dispose();
+                _trayMenu = null;
             }
             if (_appDrawingIcon != null)
             {
