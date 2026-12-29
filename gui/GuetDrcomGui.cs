@@ -28,6 +28,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Shell;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 using MediaColor = System.Windows.Media.Color;
@@ -68,6 +69,14 @@ namespace GuetDrcomGui
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWCP_ROUND = 2;
+        public const int DWMWA_BORDER_COLOR = 34;
     }
 
     internal sealed class DrcomConfig
@@ -126,6 +135,17 @@ namespace GuetDrcomGui
             return string.IsNullOrWhiteSpace(val) ? fallback : val.Trim();
         }
 
+        private static bool IsVirtualAdapter(NetworkInterface nic)
+        {
+            string combined = ((nic.Name ?? "") + " " + (nic.Description ?? "")).ToLowerInvariant();
+            string[] keywords = { "vgate", "wintun", "tailscale", "wireguard", "zerotier", "hyper-v", "vethernet", "wsl", "vmware", "virtualbox", "vpn", "tap-windows", "tun" };
+            foreach (var kw in keywords)
+            {
+                if (combined.Contains(kw)) return true;
+            }
+            return false;
+        }
+
         public NetworkSnapshot DetectNetwork()
         {
             string envIf = Environment.GetEnvironmentVariable("INTERFACE");
@@ -161,10 +181,12 @@ namespace GuetDrcomGui
                             n.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
                             n.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
                 .ToList();
+            var physicalNics = allNics.Where(n => !IsVirtualAdapter(n)).ToList();
+            var preferredNics = physicalNics.Count > 0 ? physicalNics : allNics;
 
             if (!string.IsNullOrWhiteSpace(ipv4))
             {
-                foreach (var nic in allNics)
+                foreach (var nic in preferredNics)
                 {
                     var props = nic.GetIPProperties();
                     if (props.UnicastAddresses.Any(u => u.Address.AddressFamily == AddressFamily.InterNetwork &&
@@ -174,13 +196,18 @@ namespace GuetDrcomGui
                         break;
                     }
                 }
+                if (matched == null)
+                {
+                    // 如果路由 IP 落在了虚拟网卡上，放弃该虚拟 IP，回退到物理网卡
+                    ipv4 = envIp;
+                }
             }
 
-            if (matched == null && allNics.Count > 0)
+            if (matched == null && preferredNics.Count > 0)
             {
-                matched = allNics.FirstOrDefault(n =>
+                matched = preferredNics.FirstOrDefault(n =>
                     n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork))
-                    ?? allNics[0];
+                    ?? preferredNics[0];
             }
 
             if (matched != null)
@@ -624,18 +651,26 @@ namespace GuetDrcomGui
                 : envLog;
 
             Title = "GUET Dr.COM 校园网认证";
-            Width = 446;
+            Width = 420;
             SizeToContent = SizeToContent.Height;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            ResizeMode = ResizeMode.NoResize;
-            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.CanMinimize;
+            WindowStyle = WindowStyle.SingleBorderWindow;
             ShowInTaskbar = true;
-            AllowsTransparency = true;
-            Background = MediaBrushes.Transparent;
+            AllowsTransparency = false;
+            Background = BrushFromHex("#0B0B0C");
             FontFamily = new MediaFontFamily("Segoe UI, Microsoft YaHei UI, sans-serif");
             SnapsToDevicePixels = true;
             UseLayoutRounding = true;
-            Opacity = 0;
+
+            WindowChrome.SetWindowChrome(this, new WindowChrome
+            {
+                CaptionHeight = 0,
+                ResizeBorderThickness = new Thickness(0),
+                GlassFrameThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(8),
+                UseAeroCaptionButtons = false
+            });
 
             _appDrawingIcon = CreateAppIcon();
             try
@@ -650,8 +685,12 @@ namespace GuetDrcomGui
             SourceInitialized += (s, e) =>
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
-                int style = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_STYLE);
-                NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_STYLE, style | NativeMethods.WS_MINIMIZEBOX | NativeMethods.WS_SYSMENU);
+                int dark = 1;
+                try { NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); } catch { }
+                int round = NativeMethods.DWMWCP_ROUND;
+                try { NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int)); } catch { }
+                int borderColor = 0x002A2626; // BGR for #26262A
+                try { NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_BORDER_COLOR, ref borderColor, sizeof(int)); } catch { }
                 var src = HwndSource.FromHwnd(hwnd);
                 if (src != null) src.AddHook(WndProc);
             };
@@ -672,10 +711,6 @@ namespace GuetDrcomGui
 
             Loaded += async (s, e) =>
             {
-                BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
-                {
-                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
-                });
                 StartStatusPulse();
                 LoadSavedConfig();
                 RefreshNetworkInfo(false);
@@ -707,19 +742,9 @@ namespace GuetDrcomGui
         {
             var outer = new Border
             {
-                Margin = new Thickness(14),
-                CornerRadius = new CornerRadius(9),
                 Background = BrushFromHex("#0B0B0C"),
                 BorderBrush = BrushFromHex("#26262A"),
-                BorderThickness = new Thickness(1),
-                Effect = new DropShadowEffect
-                {
-                    BlurRadius = 24,
-                    ShadowDepth = 6,
-                    Direction = 270,
-                    Opacity = 0.62,
-                    Color = MediaColor.FromRgb(0, 0, 0)
-                }
+                BorderThickness = new Thickness(1)
             };
 
             var rootStack = new StackPanel();
@@ -730,8 +755,7 @@ namespace GuetDrcomGui
                 Background = BrushFromHex("#151517"),
                 BorderBrush = BrushFromHex("#242428"),
                 BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(14, 9, 10, 9),
-                CornerRadius = new CornerRadius(8, 8, 0, 0)
+                Padding = new Thickness(14, 9, 10, 9)
             };
             titleBar.MouseLeftButtonDown += (s, e) =>
             {
@@ -1156,8 +1180,7 @@ namespace GuetDrcomGui
                 Background = BrushFromHex("#151517"),
                 BorderBrush = BrushFromHex("#242428"),
                 BorderThickness = new Thickness(0, 1, 0, 0),
-                Padding = new Thickness(14, 7, 14, 8),
-                CornerRadius = new CornerRadius(0, 0, 8, 8)
+                Padding = new Thickness(14, 7, 14, 8)
             };
             var bottomStack = new StackPanel();
 
@@ -1483,8 +1506,30 @@ namespace GuetDrcomGui
 
                 if (loginRes.Item1)
                 {
-                    SetStatus("#10B981", "在线", "账号 " + account + " 已接入校园网");
-                    AppendLog("✓ 登录成功！");
+                    SetStatus("#A1A1AA", "核验中", "接口已返回成功，正在向门户确认会话状态…");
+                    _loginBtn.Content = "核验状态…";
+                    await Task.Delay(1000);
+
+                    bool verified = false;
+                    try
+                    {
+                        verified = await _client.CheckOnlineAsync(CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppendLog("  在线核验异常：" + ex.Message);
+                    }
+
+                    if (verified)
+                    {
+                        SetStatus("#10B981", "在线", "账号 " + account + " 已接入校园网");
+                        AppendLog("✓ 登录成功，门户已确认在线！");
+                    }
+                    else
+                    {
+                        SetStatus("#F59E0B", "未生效", "接口返回成功但门户未放行，请查看下方日志或检查运营商/代理");
+                        AppendLog("! 警告：登录接口返回 result=1，但门户状态页未检测到“注销页”（可能运营商账号后缀/欠费/多端超限/TUN 代理干扰）。");
+                    }
                 }
                 else
                 {
@@ -1621,25 +1666,20 @@ namespace GuetDrcomGui
         private async Task ToggleAutoTaskAsync()
         {
             if (_isBusy) return;
-            if (!File.Exists(_psScriptPath))
-            {
-                MessageBox.Show("未在程序同目录找到 guet_drcom.ps1，无法管理计划任务。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-
             if (!_isAutoEnabled && !SaveConfigFromUi(true)) return;
 
-            string subCmd = _isAutoEnabled ? "disable" : "auto";
+            bool enable = !_isAutoEnabled;
             SetBusy(true);
-            AppendLog("正在执行计划任务操作：" + subCmd + " …");
+            AppendLog(enable ? "正在注册开机自启与掉线重连计划任务…" : "正在移除自动重连计划任务…");
 
             try
             {
-                var result = await Task.Run(() => RunPowerShellSubcommand(subCmd, false));
-                if (result.Item1 != 0 && (result.Item2.Contains("拒绝访问") || result.Item2.Contains("Access") || result.Item2.Contains("管理员")))
+                string psScript = enable ? BuildRegisterTaskScript() : BuildUnregisterTaskScript();
+                var result = await Task.Run(() => RunEncodedPowerShell(psScript, false));
+                if (result.Item1 != 0 && (result.Item2.Contains("拒绝访问") || result.Item2.Contains("Access") || result.Item2.Contains("denied") || result.Item2.Contains("权限")))
                 {
-                    AppendLog("普通权限注册计划任务受限，正在请求管理员权限（UAC）…");
-                    result = await Task.Run(() => RunPowerShellSubcommand(subCmd, true));
+                    AppendLog("普通权限操作计划任务受限，正在请求管理员权限（UAC）…");
+                    result = await Task.Run(() => RunEncodedPowerShell(psScript, true));
                 }
 
                 if (!string.IsNullOrWhiteSpace(result.Item2))
@@ -1649,13 +1689,13 @@ namespace GuetDrcomGui
                 }
 
                 RefreshAutoTaskStatus();
-                if (result.Item1 == 0)
+                if (result.Item1 == 0 && _isAutoEnabled == enable)
                 {
-                    AppendLog(_isAutoEnabled ? "✓ 自动重连计划任务已启用。" : "✓ 自动重连计划任务已关闭。");
+                    AppendLog(enable ? "✓ 开机自启与掉线重连已启用（直接由 GUI 静默后台执行）。" : "✓ 自动重连计划任务已关闭。");
                 }
                 else
                 {
-                    AppendLog("✗ 计划任务操作失败（退出码 " + result.Item1 + "）。");
+                    AppendLog("✗ 计划任务操作未生效（退出码 " + result.Item1 + "）。");
                 }
             }
             catch (Exception ex)
@@ -1668,9 +1708,92 @@ namespace GuetDrcomGui
             }
         }
 
-        private Tuple<int, string> RunPowerShellSubcommand(string subCmd, bool elevated)
+        private string BuildRegisterTaskScript()
         {
-            string args = string.Format("-NoProfile -ExecutionPolicy Bypass -File \"{0}\" {1}", _psScriptPath, subCmd);
+            string exePath = Process.GetCurrentProcess().MainModule.FileName;
+            Func<string, string> psEsc = s => (s ?? "").Replace("'", "''");
+            return string.Format(@"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$taskName = 'GUET_DrCOM_AutoReconnect'
+$logonTaskName = 'GUET_DrCOM_AutoReconnect_Logon'
+$exePath = '{0}'
+$workDir = '{1}'
+$cfgPath = '{2}'
+$logPath = '{3}'
+
+if (-not (Test-Path -LiteralPath $logPath)) {{
+    New-Item -ItemType File -Path $logPath -Force | Out-Null
+}}
+
+$baseArgs = '--check --config ""' + $cfgPath + '"" --log ""' + $logPath + '""'
+$action = New-ScheduledTaskAction -Execute $exePath -Argument ($baseArgs + ' --event ""$(GuetTriggerEventId)""') -WorkingDirectory $workDir
+$logonAction = New-ScheduledTaskAction -Execute $exePath -Argument ($baseArgs + ' --logon') -WorkingDirectory $workDir
+
+$windowsUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$networkReadyDelay = 'PT10S'
+$logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $windowsUser
+$logonTrigger.Delay = $networkReadyDelay
+
+$timerTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
+
+$wakeSubscription = @'
+<QueryList>
+  <Query Id=""0"" Path=""System"">
+    <Select Path=""System"">*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1]]</Select>
+    <Select Path=""System"">*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=507]]</Select>
+  </Query>
+</QueryList>
+'@
+$networkSubscription = @'
+<QueryList>
+  <Query Id=""0"" Path=""Microsoft-Windows-NetworkProfile/Operational"">
+    <Select Path=""Microsoft-Windows-NetworkProfile/Operational"">*[System[Provider[@Name='Microsoft-Windows-NetworkProfile'] and EventID=10000]]</Select>
+  </Query>
+</QueryList>
+'@
+
+$taskNamespace = 'Root/Microsoft/Windows/TaskScheduler'
+$eventValueClass = Get-CimClass -Namespace $taskNamespace -ClassName 'MSFT_TaskNamedValue'
+$eventIdQuery = New-CimInstance -CimClass $eventValueClass -ClientOnly -Property @{{ Name = 'GuetTriggerEventId'; Value = 'Event/System/EventID' }}
+$eventTriggerClass = Get-CimClass -Namespace $taskNamespace -ClassName 'MSFT_TaskEventTrigger'
+
+$triggers = @($timerTrigger)
+foreach ($sub in $wakeSubscription, $networkSubscription) {{
+    $triggers += New-CimInstance -CimClass $eventTriggerClass -ClientOnly -Property @{{
+        Enabled = $true
+        Subscription = $sub
+        Delay = $networkReadyDelay
+        ValueQueries = [Microsoft.Management.Infrastructure.CimInstance[]]@($eventIdQuery)
+    }}
+}}
+
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances Queue -WakeToRun:$false
+$principal = New-ScheduledTaskPrincipal -UserId $windowsUser -LogonType Interactive -RunLevel Limited
+
+Register-ScheduledTask -TaskName $logonTaskName -TaskPath '\' -Action $logonAction -Trigger $logonTrigger -Settings $settings -Principal $principal -Force | Out-Null
+Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Force | Out-Null
+Write-Output '计划任务注册成功（开机登录、唤醒、联网及每分钟保活）'
+", psEsc(exePath), psEsc(_baseDir), psEsc(_configPath), psEsc(_logPath));
+        }
+
+        private static string BuildUnregisterTaskScript()
+        {
+            return @"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$tasks = @(Get-ScheduledTask -TaskName 'GUET_DrCOM_AutoReconnect', 'GUET_DrCOM_AutoReconnect_Logon' -TaskPath '\' -ErrorAction SilentlyContinue)
+foreach ($t in $tasks) {
+    Unregister-ScheduledTask -InputObject $t -Confirm:$false
+}
+Write-Output '已移除自动重连计划任务'
+";
+        }
+
+        private Tuple<int, string> RunEncodedPowerShell(string scriptText, bool elevated)
+        {
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(scriptText));
+            string args = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encoded;
             if (elevated)
             {
                 var psi = new ProcessStartInfo
@@ -1833,7 +1956,7 @@ namespace GuetDrcomGui
         {
             if (string.IsNullOrWhiteSpace(text)) return "(空响应)";
             string clean = Regex.Replace(text, "\\s+", " ").Trim();
-            return clean.Length > 180 ? clean.Substring(0, 180) + "…" : clean;
+            return clean.Length > 420 ? clean.Substring(0, 420) + "…" : clean;
         }
 
         // ---------------- UI 控件工厂 ----------------
@@ -2131,23 +2254,227 @@ namespace GuetDrcomGui
         }
     }
 
+    internal static class HeadlessChecker
+    {
+        private const long MaxLogBytes = 524288; // 512 KB
+
+        public static int Run(string[] args)
+        {
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            string envCfg = Environment.GetEnvironmentVariable("GUET_DRCOM_ENV");
+            string configPath = string.IsNullOrWhiteSpace(envCfg)
+                ? System.IO.Path.Combine(baseDir, "guet_drcom.config.json")
+                : envCfg;
+            string envLog = Environment.GetEnvironmentVariable("AUTO_LOG");
+            string logPath = string.IsNullOrWhiteSpace(envLog)
+                ? System.IO.Path.Combine(baseDir, "guet_drcom.log")
+                : envLog;
+
+            bool isLogon = false;
+            int eventId = 0;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (a == "--logon") isLogon = true;
+                else if (a == "--event" && i + 1 < args.Length) int.TryParse(args[++i], out eventId);
+                else if (a == "--config" && i + 1 < args.Length) configPath = args[++i];
+                else if (a == "--log" && i + 1 < args.Length) logPath = args[++i];
+            }
+
+            string triggerReason = null;
+            string triggerDetail = null;
+            if (isLogon)
+            {
+                triggerReason = "开机自启动";
+                triggerDetail = "Windows 登录";
+            }
+            else if (eventId == 1 || eventId == 507)
+            {
+                triggerReason = "睡眠唤醒";
+                triggerDetail = "Windows 事件 " + eventId;
+            }
+            else if (eventId == 10000)
+            {
+                triggerReason = "网络恢复";
+                triggerDetail = "Windows 事件 " + eventId;
+            }
+
+            string mutexName = BuildMutexName(baseDir);
+            using (var mutex = new Mutex(false, mutexName))
+            {
+                bool acquired = false;
+                TimeSpan wait = string.IsNullOrEmpty(triggerReason) ? TimeSpan.Zero : TimeSpan.FromMinutes(1);
+                try
+                {
+                    try
+                    {
+                        acquired = mutex.WaitOne(wait);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        acquired = true;
+                    }
+
+                    if (!acquired)
+                    {
+                        if (!string.IsNullOrEmpty(triggerReason))
+                            WriteLog(logPath, "[" + triggerReason + "] 上一次 check 仍在运行，跳过本次。");
+                        return 0;
+                    }
+
+                    RotateLogIfNeeded(logPath);
+                    return ExecuteCheck(configPath, logPath, triggerReason, triggerDetail);
+                }
+                finally
+                {
+                    if (acquired)
+                    {
+                        try { mutex.ReleaseMutex(); } catch { }
+                    }
+                }
+            }
+        }
+
+        private static int ExecuteCheck(string configPath, string logPath, string triggerReason, string triggerDetail)
+        {
+            if (!string.IsNullOrEmpty(triggerReason))
+                WriteLog(logPath, string.Format("[{0}] 开始检查校园网（{1}）。", triggerReason, triggerDetail));
+
+            using (var client = new DrcomClient())
+            {
+                bool online = false;
+                try
+                {
+                    online = client.CheckOnlineAsync(CancellationToken.None).GetAwaiter().GetResult();
+                }
+                catch
+                {
+                    online = false;
+                }
+
+                if (online)
+                {
+                    if (!string.IsNullOrEmpty(triggerReason))
+                        WriteLog(logPath, string.Format("[{0}] 校园网会话在线。", triggerReason));
+                    return 0;
+                }
+
+                WriteLog(logPath, "未检测到“注销页”，开始重新登录。");
+                string plainPwd, err;
+                var cfg = ConfigStore.Load(configPath, out plainPwd, out err);
+                if (cfg == null || !string.IsNullOrEmpty(err))
+                {
+                    WriteLog(logPath, "✗ 无法读取配置：" + (err ?? "找不到配置文件"));
+                    return 1;
+                }
+
+                var net = client.DetectNetwork();
+                if (string.IsNullOrWhiteSpace(net.ClientIp) || string.IsNullOrWhiteSpace(net.ClientMac))
+                {
+                    WriteLog(logPath, "✗ 无法探测有效 IPv4/MAC，跳过本次重连。");
+                    return 1;
+                }
+
+                bool logoutOk = false;
+                try
+                {
+                    var lo = client.LogoutAsync(net, CancellationToken.None).GetAwaiter().GetResult();
+                    logoutOk = lo.Item1;
+                }
+                catch { }
+
+                if (client.LogoutDelay > 0 && (logoutOk || client.ForceLogoutDelay))
+                {
+                    Thread.Sleep(client.LogoutDelay * 1000);
+                }
+
+                try
+                {
+                    var li = client.LoginAsync(cfg.Account, plainPwd, net, CancellationToken.None).GetAwaiter().GetResult();
+                    if (li.Item1)
+                    {
+                        Thread.Sleep(1000);
+                        bool verified = false;
+                        try { verified = client.CheckOnlineAsync(CancellationToken.None).GetAwaiter().GetResult(); } catch { }
+                        WriteLog(logPath, verified
+                            ? "✓ 自动重连成功（" + cfg.Account + "）。"
+                            : "! 自动重连接口返回成功但门户未放行：" + (li.Item2 ?? ""));
+                        return verified ? 0 : 1;
+                    }
+                    else
+                    {
+                        WriteLog(logPath, "✗ 自动重连失败：" + (string.IsNullOrWhiteSpace(li.Item3) ? li.Item2 : li.Item3));
+                        return 1;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WriteLog(logPath, "✗ 自动重连异常：" + ex.Message);
+                    return 1;
+                }
+            }
+        }
+
+        private static string BuildMutexName(string dir)
+        {
+            using (var sha1 = SHA1.Create())
+            {
+                byte[] bytes = sha1.ComputeHash(Encoding.UTF8.GetBytes((dir ?? "").ToLowerInvariant()));
+                return "Local\\GUET_DrCOM_GuiCheck_" + string.Concat(bytes.Select(b => b.ToString("x2")));
+            }
+        }
+
+        private static void RotateLogIfNeeded(string logPath)
+        {
+            try
+            {
+                if (!File.Exists(logPath)) return;
+                var info = new FileInfo(logPath);
+                if (info.Length > MaxLogBytes)
+                {
+                    var lines = File.ReadAllLines(logPath, Encoding.UTF8);
+                    var tail = lines.Skip(Math.Max(0, lines.Length - 1000)).ToArray();
+                    File.WriteAllLines(logPath, tail, new UTF8Encoding(false));
+                }
+            }
+            catch { }
+        }
+
+        private static void WriteLog(string logPath, string msg)
+        {
+            try
+            {
+                string line = string.Format("[{0:yyyy-MM-dd HH:mm:ss}] {1}{2}", DateTime.Now, msg, Environment.NewLine);
+                File.AppendAllText(logPath, line, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+    }
+
     internal static class Program
     {
         [STAThread]
-        private static void Main()
+        private static int Main(string[] args)
         {
+            if (args != null && args.Any(a => string.Equals(a, "--check", StringComparison.OrdinalIgnoreCase)))
+            {
+                return HeadlessChecker.Run(args);
+            }
+
             bool createdNew;
             using (var mutex = new Mutex(true, "Local\\GUET_DrCOM_GUI_SingleInstance", out createdNew))
             {
                 if (!createdNew)
                 {
                     NativeMethods.PostMessage(NativeMethods.HWND_BROADCAST, NativeMethods.WM_SHOWME, IntPtr.Zero, IntPtr.Zero);
-                    return;
+                    return 0;
                 }
 
                 var app = new Application();
                 app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 app.Run(new MainWindow());
+                return 0;
             }
         }
     }
