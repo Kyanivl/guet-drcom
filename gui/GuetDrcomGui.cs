@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -21,6 +22,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -31,7 +33,16 @@ using MediaBrushes = System.Windows.Media.Brushes;
 using MediaPoint = System.Windows.Point;
 using MediaFontFamily = System.Windows.Media.FontFamily;
 using MediaLinearGradientBrush = System.Windows.Media.LinearGradientBrush;
+using MediaRadialGradientBrush = System.Windows.Media.RadialGradientBrush;
+using MediaGradientStop = System.Windows.Media.GradientStop;
+using MediaGradientStopCollection = System.Windows.Media.GradientStopCollection;
+using DrawingColor = System.Drawing.Color;
 using DrawingIcon = System.Drawing.Icon;
+using DrawingPen = System.Drawing.Pen;
+using DrawingRect = System.Drawing.Rectangle;
+using DrawingLinearGradientBrush = System.Drawing.Drawing2D.LinearGradientBrush;
+using DrawingSolidBrush = System.Drawing.SolidBrush;
+using WpfPath = System.Windows.Shapes.Path;
 
 namespace GuetDrcomGui
 {
@@ -337,6 +348,7 @@ namespace GuetDrcomGui
     internal static class ConfigStore
     {
         public static readonly string[] CarrierNames = { "校园网", "中国移动", "中国联通", "中国电信", "中国广电" };
+        public static readonly string[] CarrierShortNames = { "校园网", "移动", "联通", "电信", "广电" };
         public static readonly string[] CarrierSuffixes = { "", "@cmcc", "@unicom", "@telecom", "@glgd" };
 
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -451,6 +463,37 @@ namespace GuetDrcomGui
         }
     }
 
+    internal sealed class DarkMenuRenderer : Forms.ToolStripProfessionalRenderer
+    {
+        public DarkMenuRenderer() : base(new DarkColorTable()) { }
+
+        protected override void OnRenderItemText(Forms.ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Selected ? DrawingColor.FromArgb(241, 245, 249) : DrawingColor.FromArgb(203, 213, 225);
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderSeparator(Forms.ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.ContentRectangle.Top + e.Item.ContentRectangle.Height / 2;
+            using (var pen = new DrawingPen(DrawingColor.FromArgb(38, 44, 61)))
+            {
+                e.Graphics.DrawLine(pen, 8, y, e.Item.Width - 8, y);
+            }
+        }
+
+        private sealed class DarkColorTable : Forms.ProfessionalColorTable
+        {
+            public override DrawingColor ToolStripDropDownBackground { get { return DrawingColor.FromArgb(18, 21, 30); } }
+            public override DrawingColor ImageMarginGradientBegin { get { return DrawingColor.FromArgb(18, 21, 30); } }
+            public override DrawingColor ImageMarginGradientMiddle { get { return DrawingColor.FromArgb(18, 21, 30); } }
+            public override DrawingColor ImageMarginGradientEnd { get { return DrawingColor.FromArgb(18, 21, 30); } }
+            public override DrawingColor MenuBorder { get { return DrawingColor.FromArgb(38, 44, 61); } }
+            public override DrawingColor MenuItemBorder { get { return DrawingColor.FromArgb(59, 68, 99); } }
+            public override DrawingColor MenuItemSelected { get { return DrawingColor.FromArgb(30, 36, 54); } }
+        }
+    }
+
     internal sealed class MainWindow : Window
     {
         private readonly string _baseDir;
@@ -466,25 +509,46 @@ namespace GuetDrcomGui
         private bool _allowExit;
         private int _selectedCarrierIndex;
         private NetworkSnapshot _network = new NetworkSnapshot();
+        private DispatcherTimer _saveFeedbackTimer;
 
         // UI 控件
+        private Border _statusPill;
         private Ellipse _statusDot;
-        private TextBlock _statusTitleText;
+        private Ellipse _statusGlowDot;
+        private TextBlock _statusPillText;
         private TextBlock _statusSubText;
-        private TextBlock _netInfoText;
+
+        private Border _chipIface;
+        private TextBlock _chipIfaceText;
+        private Border _chipIp;
+        private TextBlock _chipIpText;
+        private Border _chipMac;
+        private TextBlock _chipMacText;
+        private Button _refreshNetBtn;
+
         private TextBox _studentIdBox;
+        private TextBlock _studentPlaceholder;
         private PasswordBox _passwordBox;
         private TextBox _passwordPlainBox;
+        private TextBlock _passwordPlaceholder;
         private Button _togglePwdBtn;
-        private TextBlock _accountPreviewText;
+        private WpfPath _eyeIconPath;
+        private Border _studentFrame;
+        private Border _passwordFrame;
+
         private readonly List<ToggleButton> _carrierButtons = new List<ToggleButton>();
+        private TextBlock _accountPreviewText;
+        private Button _saveBtn;
+
         private Button _loginBtn;
         private Button _logoutBtn;
         private Button _checkBtn;
-        private Button _saveBtn;
-        private Button _refreshNetBtn;
-        private Button _autoToggleBtn;
-        private TextBlock _autoStatusBadge;
+
+        private Button _autoSwitchBtn;
+        private Border _autoSwitchTrack;
+        private Border _autoSwitchThumb;
+        private TranslateTransform _autoThumbTransform;
+
         private Button _logToggleBtn;
         private Border _logPanel;
         private TextBox _logBox;
@@ -506,22 +570,40 @@ namespace GuetDrcomGui
                 : envLog;
 
             Title = "GUET Dr.COM 校园网认证";
-            Width = 468;
+            Width = 446;
             SizeToContent = SizeToContent.Height;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             ResizeMode = ResizeMode.NoResize;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = MediaBrushes.Transparent;
-            FontFamily = new MediaFontFamily("Microsoft YaHei UI, Segoe UI, sans-serif");
+            FontFamily = new MediaFontFamily("Segoe UI, Microsoft YaHei UI, sans-serif");
             SnapsToDevicePixels = true;
+            UseLayoutRounding = true;
+            Opacity = 0;
 
             _appDrawingIcon = CreateAppIcon();
             BuildUi();
             SetupTrayIcon();
 
+            _saveFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
+            _saveFeedbackTimer.Tick += (s, e) =>
+            {
+                _saveFeedbackTimer.Stop();
+                if (_saveBtn != null)
+                {
+                    _saveBtn.Content = "保存配置";
+                    _saveBtn.Foreground = BrushFromHex("#818CF8");
+                }
+            };
+
             Loaded += async (s, e) =>
             {
+                BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
+                {
+                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+                });
+                StartStatusPulse();
                 LoadSavedConfig();
                 RefreshNetworkInfo(false);
                 RefreshAutoTaskStatus();
@@ -546,33 +628,100 @@ namespace GuetDrcomGui
         {
             var outer = new Border
             {
-                Margin = new Thickness(14),
-                CornerRadius = new CornerRadius(16),
-                Background = BrushFromHex("#F6F8FC"),
-                BorderBrush = BrushFromHex("#E2E8F0"),
+                Margin = new Thickness(16),
+                CornerRadius = new CornerRadius(18),
+                Background = BrushFromHex("#0B0D12"),
+                BorderBrush = BrushFromHex("#232838"),
                 BorderThickness = new Thickness(1),
                 Effect = new DropShadowEffect
                 {
-                    BlurRadius = 24,
-                    ShadowDepth = 6,
+                    BlurRadius = 28,
+                    ShadowDepth = 8,
                     Direction = 270,
-                    Opacity = 0.16,
-                    Color = MediaColor.FromRgb(15, 23, 42)
+                    Opacity = 0.62,
+                    Color = MediaColor.FromRgb(0, 0, 0)
                 }
             };
 
+            // 使用 Grid 叠放顶部氛围极光层和内容层
+            var layerHost = new Grid { ClipToBounds = true };
+
+            // 顶部极光微光（克制、深邃、反重力空间感）
+            var auroraLayer = new Grid { IsHitTestVisible = false };
+            var indigoAurora = new Border
+            {
+                CornerRadius = new CornerRadius(17, 17, 0, 0),
+                Height = 200,
+                VerticalAlignment = VerticalAlignment.Top,
+                Background = new MediaRadialGradientBrush(
+                    new MediaGradientStopCollection
+                    {
+                        new MediaGradientStop(MediaColor.FromArgb(36, 99, 102, 241), 0.0),
+                        new MediaGradientStop(MediaColor.FromArgb(14, 99, 102, 241), 0.45),
+                        new MediaGradientStop(MediaColor.FromArgb(0, 11, 13, 18), 1.0)
+                    })
+                {
+                    Center = new MediaPoint(0.28, 0.0),
+                    GradientOrigin = new MediaPoint(0.28, 0.0),
+                    RadiusX = 0.72,
+                    RadiusY = 0.95
+                }
+            };
+            var cyanAurora = new Border
+            {
+                CornerRadius = new CornerRadius(17, 17, 0, 0),
+                Height = 180,
+                VerticalAlignment = VerticalAlignment.Top,
+                Background = new MediaRadialGradientBrush(
+                    new MediaGradientStopCollection
+                    {
+                        new MediaGradientStop(MediaColor.FromArgb(20, 34, 211, 238), 0.0),
+                        new MediaGradientStop(MediaColor.FromArgb(0, 11, 13, 18), 1.0)
+                    })
+                {
+                    Center = new MediaPoint(0.76, 0.0),
+                    GradientOrigin = new MediaPoint(0.76, 0.0),
+                    RadiusX = 0.56,
+                    RadiusY = 0.85
+                }
+            };
+            // 顶部 1px 极细高光折射条
+            var topHighlight = new Border
+            {
+                Height = 1,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(28, 0, 28, 0),
+                Background = new MediaLinearGradientBrush(
+                    new MediaGradientStopCollection
+                    {
+                        new MediaGradientStop(MediaColor.FromArgb(0, 129, 140, 248), 0.0),
+                        new MediaGradientStop(MediaColor.FromArgb(100, 129, 140, 248), 0.38),
+                        new MediaGradientStop(MediaColor.FromArgb(85, 34, 211, 238), 0.65),
+                        new MediaGradientStop(MediaColor.FromArgb(0, 34, 211, 238), 1.0)
+                    },
+                    new MediaPoint(0, 0),
+                    new MediaPoint(1, 0))
+            };
+            auroraLayer.Children.Add(indigoAurora);
+            auroraLayer.Children.Add(cyanAurora);
+            auroraLayer.Children.Add(topHighlight);
+            layerHost.Children.Add(auroraLayer);
+
             var rootStack = new StackPanel();
 
-            // 1. 顶部自定义标题栏
+            // 1. 极简顶部栏（可拖动）
             var titleBar = new Border
             {
                 Background = MediaBrushes.Transparent,
-                Padding = new Thickness(18, 14, 14, 8),
-                CornerRadius = new CornerRadius(16, 16, 0, 0)
+                Padding = new Thickness(18, 15, 13, 8),
+                CornerRadius = new CornerRadius(18, 18, 0, 0)
             };
             titleBar.MouseLeftButtonDown += (s, e) =>
             {
-                if (e.ChangedButton == MouseButton.Left) DragMove();
+                if (e.ChangedButton == MouseButton.Left)
+                {
+                    try { DragMove(); } catch { }
+                }
             };
 
             var titleGrid = new Grid();
@@ -580,50 +729,102 @@ namespace GuetDrcomGui
             titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var brandPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var logoBadge = new Border
-            {
-                Width = 26,
-                Height = 26,
-                CornerRadius = new CornerRadius(8),
-                Margin = new Thickness(0, 0, 10, 0),
-                Background = new MediaLinearGradientBrush(
-                    ColorFromHex("#2563EB"),
-                    ColorFromHex("#06B6D4"),
-                    new MediaPoint(0, 0),
-                    new MediaPoint(1, 1)),
-                Child = new TextBlock
-                {
-                    Text = "G",
-                    Foreground = MediaBrushes.White,
-                    FontWeight = FontWeights.Bold,
-                    FontSize = 14,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
-            };
-            brandPanel.Children.Add(logoBadge);
 
-            var titleTextStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            titleTextStack.Children.Add(new TextBlock
+            // Antigravity 星轨/双弧矢量几何 Logo
+            var logoCanvas = new Canvas { Width = 24, Height = 24, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
+            var logoGradient = new MediaLinearGradientBrush(
+                ColorFromHex("#818CF8"),
+                ColorFromHex("#22D3EE"),
+                new MediaPoint(0, 0),
+                new MediaPoint(1, 1));
+            var orbitArc1 = new WpfPath
+            {
+                Data = Geometry.Parse("M 4,14 C 5.5,6.5 14,3.5 20,7.5"),
+                Stroke = logoGradient,
+                StrokeThickness = 2.0,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round
+            };
+            var orbitArc2 = new WpfPath
+            {
+                Data = Geometry.Parse("M 20,10 C 18.5,17.5 10,20.5 4,16.5"),
+                Stroke = logoGradient,
+                StrokeThickness = 2.0,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Opacity = 0.78
+            };
+            var coreStar = new Ellipse
+            {
+                Width = 4.5,
+                Height = 4.5,
+                Fill = logoGradient
+            };
+            Canvas.SetLeft(coreStar, 9.75);
+            Canvas.SetTop(coreStar, 9.75);
+            logoCanvas.Children.Add(orbitArc1);
+            logoCanvas.Children.Add(orbitArc2);
+            logoCanvas.Children.Add(coreStar);
+            brandPanel.Children.Add(logoCanvas);
+
+            brandPanel.Children.Add(new TextBlock
             {
                 Text = "GUET Dr.COM",
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = BrushFromHex("#0F172A")
+                Foreground = BrushFromHex("#F1F5F9"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
             });
-            titleTextStack.Children.Add(new TextBlock
+
+            // Live 状态胶囊（含脉冲呼吸光点）
+            _statusPill = new Border
             {
-                Text = "桂电校园网轻量认证助手",
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(8, 3, 9, 3),
+                Background = BrushFromHex("#181C28"),
+                BorderBrush = BrushFromHex("#282F42"),
+                BorderThickness = new Thickness(1),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var pillRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var dotHost = new Grid { Width = 10, Height = 10, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            _statusGlowDot = new Ellipse
+            {
+                Width = 10,
+                Height = 10,
+                Fill = BrushFromHex("#6366F1"),
+                Opacity = 0.35
+            };
+            _statusDot = new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = BrushFromHex("#6366F1"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            dotHost.Children.Add(_statusGlowDot);
+            dotHost.Children.Add(_statusDot);
+            _statusPillText = new TextBlock
+            {
+                Text = "检测中",
                 FontSize = 11,
-                Foreground = BrushFromHex("#64748B")
-            });
-            brandPanel.Children.Add(titleTextStack);
+                FontWeight = FontWeights.Medium,
+                Foreground = BrushFromHex("#CBD5E1"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            pillRow.Children.Add(dotHost);
+            pillRow.Children.Add(_statusPillText);
+            _statusPill.Child = pillRow;
+            brandPanel.Children.Add(_statusPill);
             titleGrid.Children.Add(brandPanel);
 
-            var winBtnPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
-            var minBtn = CreateIconButton("—", "最小化到托盘", "#64748B", "#E2E8F0");
+            // 窗口控制按钮
+            var winBtnPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var minBtn = CreateWindowIconButton("—", "最小化到托盘", "#64748B", "#F1F5F9", "#1E2436");
             minBtn.Click += (s, e) => Hide();
-            var closeBtn = CreateIconButton("✕", "退出程序", "#64748B", "#FEE2E2");
+            var closeBtn = CreateWindowIconButton("✕", "退出程序", "#64748B", "#F43F5E", "#2D161E");
             closeBtn.Click += (s, e) => ExitApplication();
             winBtnPanel.Children.Add(minBtn);
             winBtnPanel.Children.Add(closeBtn);
@@ -633,207 +834,239 @@ namespace GuetDrcomGui
             titleBar.Child = titleGrid;
             rootStack.Children.Add(titleBar);
 
-            // 主体内容区
-            var body = new StackPanel { Margin = new Thickness(18, 4, 18, 18) };
+            // 主体内容
+            var body = new StackPanel { Margin = new Thickness(18, 2, 18, 16) };
 
-            // 2. 状态卡片（Hero Card）
-            var statusCard = new Border
-            {
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(14, 12, 14, 12),
-                Margin = new Thickness(0, 0, 0, 12),
-                Background = new MediaLinearGradientBrush(
-                    ColorFromHex("#FFFFFF"),
-                    ColorFromHex("#EFF6FF"),
-                    new MediaPoint(0, 0),
-                    new MediaPoint(1, 1)),
-                BorderBrush = BrushFromHex("#DBEAFE"),
-                BorderThickness = new Thickness(1)
-            };
-
-            var statusGrid = new Grid();
-            statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var statusLeft = new StackPanel();
-            var statusRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _statusDot = new Ellipse
-            {
-                Width = 10,
-                Height = 10,
-                Fill = BrushFromHex("#94A3B8"),
-                Margin = new Thickness(0, 0, 8, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            _statusTitleText = new TextBlock
-            {
-                Text = "正在检测网络状态…",
-                FontSize = 14,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = BrushFromHex("#0F172A")
-            };
-            statusRow.Children.Add(_statusDot);
-            statusRow.Children.Add(_statusTitleText);
-            statusLeft.Children.Add(statusRow);
-
+            // 2. 状态副标题 & 网络信息芯片条
             _statusSubText = new TextBlock
             {
                 Text = "直连门户 " + _client.ServerIp + "（已绕过系统代理）",
-                FontSize = 11.5,
-                Foreground = BrushFromHex("#475569"),
-                Margin = new Thickness(18, 3, 0, 0)
-            };
-            statusLeft.Children.Add(_statusSubText);
-
-            _netInfoText = new TextBlock
-            {
-                Text = "网卡：探测中…",
-                FontSize = 11,
-                Foreground = BrushFromHex("#64748B"),
-                Margin = new Thickness(18, 4, 0, 0),
+                FontSize = 12,
+                Foreground = BrushFromHex("#94A3B8"),
+                Margin = new Thickness(2, 0, 0, 10),
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
-            statusLeft.Children.Add(_netInfoText);
-            statusGrid.Children.Add(statusLeft);
+            body.Children.Add(_statusSubText);
 
-            _refreshNetBtn = CreateSecondaryButton("刷新", 54, 28);
-            _refreshNetBtn.VerticalAlignment = VerticalAlignment.Top;
+            var chipsGrid = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+            chipsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            chipsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var chipsRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _chipIface = CreateNetChip("网卡", out _chipIfaceText);
+            _chipIp = CreateNetChip("IPv4", out _chipIpText);
+            _chipMac = CreateNetChip("MAC", out _chipMacText);
+            _chipIface.MaxWidth = 122;
+            chipsRow.Children.Add(_chipIface);
+            chipsRow.Children.Add(_chipIp);
+            chipsRow.Children.Add(_chipMac);
+            chipsGrid.Children.Add(chipsRow);
+
+            _refreshNetBtn = CreateRefreshIconButton();
             _refreshNetBtn.Click += async (s, e) =>
             {
                 RefreshNetworkInfo(true);
                 await RunCheckAsync(false);
             };
             Grid.SetColumn(_refreshNetBtn, 1);
-            statusGrid.Children.Add(_refreshNetBtn);
+            chipsGrid.Children.Add(_refreshNetBtn);
+            body.Children.Add(chipsGrid);
 
-            statusCard.Child = statusGrid;
-            body.Children.Add(statusCard);
-
-            // 3. 账号配置卡片
-            var formCard = new Border
+            // 3. 紧凑现代账号卡片
+            var accountCard = new Border
             {
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(15, 13, 15, 14),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(14, 14, 14, 12),
                 Margin = new Thickness(0, 0, 0, 12),
-                Background = MediaBrushes.White,
-                BorderBrush = BrushFromHex("#E2E8F0"),
+                Background = BrushFromHex("#12151E"),
+                BorderBrush = BrushFromHex("#1F2433"),
                 BorderThickness = new Thickness(1)
             };
+            var accountStack = new StackPanel();
 
-            var formStack = new StackPanel();
-
-            var formHeader = new Grid { Margin = new Thickness(0, 0, 0, 10) };
-            formHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            formHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            formHeader.Children.Add(new TextBlock
+            // 学号输入框（带占位符）
+            _studentFrame = CreateInputFrame(new Thickness(0, 0, 0, 10));
+            var studentHost = new Grid();
+            _studentPlaceholder = new TextBlock
             {
-                Text = "账号配置",
+                Text = "输入学号",
                 FontSize = 13,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = BrushFromHex("#1E293B"),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            _saveBtn = CreateGhostLinkButton("保存配置");
-            _saveBtn.Click += (s, e) => SaveConfigFromUi(true);
-            Grid.SetColumn(_saveBtn, 1);
-            formHeader.Children.Add(_saveBtn);
-            formStack.Children.Add(formHeader);
+                Foreground = BrushFromHex("#475569"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12, 0, 12, 0),
+                IsHitTestVisible = false
+            };
+            _studentIdBox = new TextBox
+            {
+                Height = 36,
+                Padding = new Thickness(12, 0, 12, 0),
+                FontSize = 13,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Background = MediaBrushes.Transparent,
+                Foreground = BrushFromHex("#F1F5F9"),
+                CaretBrush = BrushFromHex("#818CF8"),
+                BorderThickness = new Thickness(0),
+                SelectionBrush = BrushFromHex("#4F46E5")
+            };
+            _studentIdBox.TextChanged += (s, e) =>
+            {
+                _studentPlaceholder.Visibility = string.IsNullOrEmpty(_studentIdBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+                UpdateAccountPreview();
+            };
+            _studentIdBox.GotKeyboardFocus += (s, e) => SetInputFocused(_studentFrame, true);
+            _studentIdBox.LostKeyboardFocus += (s, e) => SetInputFocused(_studentFrame, false);
+            studentHost.Children.Add(_studentPlaceholder);
+            studentHost.Children.Add(_studentIdBox);
+            _studentFrame.Child = studentHost;
+            accountStack.Children.Add(_studentFrame);
 
-            // 学号
-            formStack.Children.Add(CreateFieldLabel("学号"));
-            _studentIdBox = CreateRoundedTextBox("请输入校园网学号");
-            _studentIdBox.TextChanged += (s, e) => UpdateAccountPreview();
-            formStack.Children.Add(_studentIdBox);
-
-            // 密码
-            formStack.Children.Add(CreateFieldLabel("密码", 10));
+            // 密码输入框（内嵌显隐按钮，无边框割裂）
+            _passwordFrame = CreateInputFrame(new Thickness(0, 0, 0, 11));
             var pwdGrid = new Grid();
             pwdGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             pwdGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            _passwordBox = CreateRoundedPasswordBox();
-            _passwordPlainBox = CreateRoundedTextBox("请输入校园网密码");
-            _passwordPlainBox.Visibility = Visibility.Collapsed;
+            var pwdTextHost = new Grid();
+            _passwordPlaceholder = new TextBlock
+            {
+                Text = "输入校园网密码",
+                FontSize = 13,
+                Foreground = BrushFromHex("#475569"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12, 0, 4, 0),
+                IsHitTestVisible = false
+            };
+            _passwordBox = new PasswordBox
+            {
+                Height = 36,
+                Padding = new Thickness(12, 0, 4, 0),
+                FontSize = 13,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Background = MediaBrushes.Transparent,
+                Foreground = BrushFromHex("#F1F5F9"),
+                CaretBrush = BrushFromHex("#818CF8"),
+                BorderThickness = new Thickness(0),
+                SelectionBrush = BrushFromHex("#4F46E5")
+            };
+            _passwordPlainBox = new TextBox
+            {
+                Height = 36,
+                Padding = new Thickness(12, 0, 4, 0),
+                FontSize = 13,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Background = MediaBrushes.Transparent,
+                Foreground = BrushFromHex("#F1F5F9"),
+                CaretBrush = BrushFromHex("#818CF8"),
+                BorderThickness = new Thickness(0),
+                SelectionBrush = BrushFromHex("#4F46E5"),
+                Visibility = Visibility.Collapsed
+            };
             _passwordBox.PasswordChanged += (s, e) =>
             {
                 if (!_isPasswordVisible) _passwordPlainBox.Text = _passwordBox.Password;
+                UpdatePasswordPlaceholder();
             };
             _passwordPlainBox.TextChanged += (s, e) =>
             {
                 if (_isPasswordVisible) _passwordBox.Password = _passwordPlainBox.Text;
+                UpdatePasswordPlaceholder();
             };
+            _passwordBox.GotKeyboardFocus += (s, e) => SetInputFocused(_passwordFrame, true);
+            _passwordBox.LostKeyboardFocus += (s, e) => SetInputFocused(_passwordFrame, false);
+            _passwordPlainBox.GotKeyboardFocus += (s, e) => SetInputFocused(_passwordFrame, true);
+            _passwordPlainBox.LostKeyboardFocus += (s, e) => SetInputFocused(_passwordFrame, false);
 
-            pwdGrid.Children.Add(_passwordBox);
-            pwdGrid.Children.Add(_passwordPlainBox);
+            pwdTextHost.Children.Add(_passwordPlaceholder);
+            pwdTextHost.Children.Add(_passwordBox);
+            pwdTextHost.Children.Add(_passwordPlainBox);
+            pwdGrid.Children.Add(pwdTextHost);
 
-            _togglePwdBtn = CreateSecondaryButton("显示", 52, 34);
-            _togglePwdBtn.Margin = new Thickness(8, 0, 0, 0);
+            _togglePwdBtn = CreateEmbeddedEyeButton();
             _togglePwdBtn.Click += (s, e) => TogglePasswordVisibility();
             Grid.SetColumn(_togglePwdBtn, 1);
             pwdGrid.Children.Add(_togglePwdBtn);
-            formStack.Children.Add(pwdGrid);
+            _passwordFrame.Child = pwdGrid;
+            accountStack.Children.Add(_passwordFrame);
 
-            // 运营商胶囊选择
-            formStack.Children.Add(CreateFieldLabel("运营商", 10));
-            var carrierWrap = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
-            for (int i = 0; i < ConfigStore.CarrierNames.Length; i++)
+            // 一体式分段运营商选择器（Segmented Control）
+            var segGroove = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = BrushFromHex("#090B10"),
+                BorderBrush = BrushFromHex("#1E2330"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(3)
+            };
+            var segGrid = new UniformGrid { Columns = 5, Rows = 1 };
+            for (int i = 0; i < ConfigStore.CarrierShortNames.Length; i++)
             {
                 int idx = i;
-                var tb = CreateCarrierPill(ConfigStore.CarrierNames[i]);
+                var tb = CreateSegmentButton(ConfigStore.CarrierShortNames[i]);
                 tb.Click += (s, e) => SelectCarrier(idx);
                 _carrierButtons.Add(tb);
-                carrierWrap.Children.Add(tb);
+                segGrid.Children.Add(tb);
             }
-            formStack.Children.Add(carrierWrap);
+            segGroove.Child = segGrid;
+            accountStack.Children.Add(segGroove);
             SelectCarrier(0);
+
+            // 预览行 + 保存配置
+            var previewGrid = new Grid { Margin = new Thickness(2, 10, 2, 0) };
+            previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            previewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             _accountPreviewText = new TextBlock
             {
                 Text = "登录账号：未填写学号",
                 FontSize = 11.5,
                 Foreground = BrushFromHex("#64748B"),
-                Margin = new Thickness(2, 8, 0, 0)
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
             };
-            formStack.Children.Add(_accountPreviewText);
+            previewGrid.Children.Add(_accountPreviewText);
 
-            formCard.Child = formStack;
-            body.Children.Add(formCard);
+            _saveBtn = CreateGhostLinkButton("保存配置", "#818CF8", "#1E2235");
+            _saveBtn.Click += (s, e) => SaveConfigFromUi(true);
+            Grid.SetColumn(_saveBtn, 1);
+            previewGrid.Children.Add(_saveBtn);
+            accountStack.Children.Add(previewGrid);
 
-            // 4. 操作按钮栏
+            accountCard.Child = accountStack;
+            body.Children.Add(accountCard);
+
+            // 4. 主操作栏
             var actionGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
-            actionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+            actionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.15, GridUnitType.Star) });
             actionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
             actionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             actionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
             actionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            _loginBtn = CreatePrimaryButton("一键登录", 38);
+            _loginBtn = CreatePrimaryButton("连接校园网", 40);
             _loginBtn.Click += async (s, e) => await RunLoginAsync();
             Grid.SetColumn(_loginBtn, 0);
             actionGrid.Children.Add(_loginBtn);
 
-            _logoutBtn = CreateSecondaryButton("注销", double.NaN, 38);
+            _logoutBtn = CreateGlassButton("注销", 40);
             _logoutBtn.Click += async (s, e) => await RunLogoutAsync();
             Grid.SetColumn(_logoutBtn, 2);
             actionGrid.Children.Add(_logoutBtn);
 
-            _checkBtn = CreateSecondaryButton("检测", double.NaN, 38);
+            _checkBtn = CreateGlassButton("检测", 40);
             _checkBtn.Click += async (s, e) => await RunCheckAsync(false);
             Grid.SetColumn(_checkBtn, 4);
             actionGrid.Children.Add(_checkBtn);
-
             body.Children.Add(actionGrid);
 
-            // 5. 自动重连与日志控制栏
+            // 5. 保活滑动开关 & 暗夜终端日志面板
             var footerCard = new Border
             {
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(14, 10, 14, 10),
-                Background = MediaBrushes.White,
-                BorderBrush = BrushFromHex("#E2E8F0"),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(14, 11, 14, 10),
+                Background = BrushFromHex("#12151E"),
+                BorderBrush = BrushFromHex("#1F2433"),
                 BorderThickness = new Thickness(1)
             };
-
             var footerStack = new StackPanel();
 
             var autoGrid = new Grid();
@@ -841,61 +1074,49 @@ namespace GuetDrcomGui
             autoGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var autoLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var autoTitleRow = new StackPanel { Orientation = Orientation.Horizontal };
-            autoTitleRow.Children.Add(new TextBlock
-            {
-                Text = "开机自启 & 掉线自动重连",
-                FontSize = 12.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = BrushFromHex("#1E293B")
-            });
-            _autoStatusBadge = new TextBlock
-            {
-                Text = "未启用",
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = BrushFromHex("#64748B"),
-                Margin = new Thickness(8, 1, 0, 0)
-            };
-            autoTitleRow.Children.Add(_autoStatusBadge);
-            autoLeft.Children.Add(autoTitleRow);
             autoLeft.Children.Add(new TextBlock
             {
-                Text = "Windows 计划任务后台无窗保活（登录/唤醒/联网/每分钟）",
+                Text = "开机自启 & 掉线重连",
+                FontSize = 12.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = BrushFromHex("#E2E8F0")
+            });
+            autoLeft.Children.Add(new TextBlock
+            {
+                Text = "计划任务后台无窗保活",
                 FontSize = 10.5,
                 Foreground = BrushFromHex("#64748B"),
                 Margin = new Thickness(0, 2, 0, 0)
             });
             autoGrid.Children.Add(autoLeft);
 
-            _autoToggleBtn = CreateSecondaryButton("开启", 64, 30);
-            _autoToggleBtn.Click += async (s, e) => await ToggleAutoTaskAsync();
-            Grid.SetColumn(_autoToggleBtn, 1);
-            autoGrid.Children.Add(_autoToggleBtn);
+            _autoSwitchBtn = CreateToggleSwitch(out _autoSwitchTrack, out _autoSwitchThumb, out _autoThumbTransform);
+            _autoSwitchBtn.Click += async (s, e) => await ToggleAutoTaskAsync();
+            Grid.SetColumn(_autoSwitchBtn, 1);
+            autoGrid.Children.Add(_autoSwitchBtn);
             footerStack.Children.Add(autoGrid);
 
-            // 分隔线 + 日志工具条
             footerStack.Children.Add(new Border
             {
                 Height = 1,
-                Background = BrushFromHex("#F1F5F9"),
-                Margin = new Thickness(0, 9, 0, 7)
+                Background = BrushFromHex("#1B202E"),
+                Margin = new Thickness(0, 10, 0, 8)
             });
 
             var logBar = new Grid();
             logBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             logBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            _logToggleBtn = CreateGhostLinkButton("▸ 展开运行日志");
+            _logToggleBtn = CreateGhostLinkButton("▸ 实时日志", "#94A3B8", "#1B202E");
             _logToggleBtn.HorizontalAlignment = HorizontalAlignment.Left;
             _logToggleBtn.Click += (s, e) => ToggleLogPanel();
             logBar.Children.Add(_logToggleBtn);
 
             var logActions = new StackPanel { Orientation = Orientation.Horizontal };
-            var openLogBtn = CreateGhostLinkButton("打开日志文件");
-            openLogBtn.Margin = new Thickness(0, 0, 10, 0);
+            var openLogBtn = CreateGhostLinkButton("打开文件", "#64748B", "#1B202E");
+            openLogBtn.Margin = new Thickness(0, 0, 8, 0);
             openLogBtn.Click += (s, e) => OpenLogFile();
-            var clearLogBtn = CreateGhostLinkButton("清空");
+            var clearLogBtn = CreateGhostLinkButton("清空", "#64748B", "#1B202E");
             clearLogBtn.Click += (s, e) => _logBox.Clear();
             logActions.Children.Add(openLogBtn);
             logActions.Children.Add(clearLogBtn);
@@ -903,24 +1124,25 @@ namespace GuetDrcomGui
             logBar.Children.Add(logActions);
             footerStack.Children.Add(logBar);
 
-            // 折叠日志区
             _logPanel = new Border
             {
                 Visibility = Visibility.Collapsed,
-                Margin = new Thickness(0, 8, 0, 0),
-                CornerRadius = new CornerRadius(8),
-                Background = BrushFromHex("#0F172A"),
-                Padding = new Thickness(8)
+                Margin = new Thickness(0, 8, 0, 2),
+                CornerRadius = new CornerRadius(9),
+                Background = BrushFromHex("#07090D"),
+                BorderBrush = BrushFromHex("#1A1F2C"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(9, 7, 9, 7)
             };
             _logBox = new TextBox
             {
-                Height = 128,
+                Height = 124,
                 IsReadOnly = true,
                 BorderThickness = new Thickness(0),
                 Background = MediaBrushes.Transparent,
-                Foreground = BrushFromHex("#E2E8F0"),
+                Foreground = BrushFromHex("#94A3B8"),
                 FontFamily = new MediaFontFamily("Consolas, Cascadia Mono, monospace"),
-                FontSize = 11.5,
+                FontSize = 11,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto
             };
@@ -931,16 +1153,32 @@ namespace GuetDrcomGui
             body.Children.Add(footerCard);
 
             rootStack.Children.Add(body);
-            outer.Child = rootStack;
+            layerHost.Children.Add(rootStack);
+            outer.Child = layerHost;
             Content = outer;
+        }
+
+        private void StartStatusPulse()
+        {
+            var pulseAnim = new DoubleAnimation(0.55, 0.12, TimeSpan.FromMilliseconds(1100))
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+            _statusGlowDot.BeginAnimation(UIElement.OpacityProperty, pulseAnim);
         }
 
         private void SetupTrayIcon()
         {
-            var menu = new Forms.ContextMenuStrip();
+            var menu = new Forms.ContextMenuStrip
+            {
+                Renderer = new DarkMenuRenderer(),
+                ShowImageMargin = false
+            };
             menu.Items.Add("显示主窗口", null, (s, e) => ShowMainWindow());
             menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("一键登录", null, (s, e) => Dispatcher.InvokeAsync(() => RunLoginAsync()));
+            menu.Items.Add("连接校园网", null, (s, e) => Dispatcher.InvokeAsync(() => RunLoginAsync()));
             menu.Items.Add("注销会话", null, (s, e) => Dispatcher.InvokeAsync(() => RunLogoutAsync()));
             menu.Items.Add("检测状态", null, (s, e) => Dispatcher.InvokeAsync(() => RunCheckAsync(false)));
             menu.Items.Add(new Forms.ToolStripSeparator());
@@ -966,6 +1204,7 @@ namespace GuetDrcomGui
         private void ExitApplication()
         {
             _allowExit = true;
+            if (_saveFeedbackTimer != null) _saveFeedbackTimer.Stop();
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
@@ -1000,6 +1239,7 @@ namespace GuetDrcomGui
             _studentIdBox.Text = cfg.StudentId ?? "";
             _passwordBox.Password = pwd ?? "";
             _passwordPlainBox.Text = pwd ?? "";
+            UpdatePasswordPlaceholder();
             int idx = cfg.CarrierId - 1;
             if (idx < 0 || idx >= ConfigStore.CarrierNames.Length) idx = 0;
             SelectCarrier(idx);
@@ -1032,7 +1272,10 @@ namespace GuetDrcomGui
                 AppendLog("配置已保存（DPAPI 加密）：" + account);
                 if (showToast)
                 {
-                    SetStatus("#2563EB", "配置已保存", "登录账号：" + account);
+                    _saveBtn.Content = "已保存 ✓";
+                    _saveBtn.Foreground = BrushFromHex("#10B981");
+                    _saveFeedbackTimer.Stop();
+                    _saveFeedbackTimer.Start();
                 }
                 return true;
             }
@@ -1047,17 +1290,23 @@ namespace GuetDrcomGui
         private void RefreshNetworkInfo(bool logIt)
         {
             _network = _client.DetectNetwork();
+            string iface = string.IsNullOrWhiteSpace(_network.InterfaceName) ? "未检测" : _network.InterfaceName;
             string ipPart = string.IsNullOrWhiteSpace(_network.ClientIp) ? "无 IPv4" : _network.ClientIp;
             string macPart = string.IsNullOrWhiteSpace(_network.ClientMac) ? "无 MAC" : _network.ClientMac;
-            _netInfoText.Text = string.Format("网卡：{0}  ·  {1}  ·  {2}", _network.InterfaceName, ipPart, macPart);
-            if (!string.IsNullOrWhiteSpace(_network.ClientIpv6))
-            {
-                _netInfoText.ToolTip = "IPv6: " + _network.ClientIpv6;
-            }
+            string ipv6Tip = string.IsNullOrWhiteSpace(_network.ClientIpv6) ? "IPv6：未获取" : ("IPv6：" + _network.ClientIpv6);
+
+            _chipIfaceText.Text = iface;
+            _chipIpText.Text = ipPart;
+            _chipMacText.Text = macPart;
+
+            _chipIface.ToolTip = "网卡：" + iface + "\n" + ipv6Tip;
+            _chipIp.ToolTip = "IPv4：" + ipPart + "\n" + ipv6Tip;
+            _chipMac.ToolTip = "MAC：" + macPart + "\n" + ipv6Tip;
+
             if (logIt)
             {
                 AppendLog(string.Format("网络探测：{0} | IPv4={1} | IPv6={2} | MAC={3}",
-                    _network.InterfaceName,
+                    iface,
                     ipPart,
                     string.IsNullOrWhiteSpace(_network.ClientIpv6) ? "未获取" : _network.ClientIpv6,
                     macPart));
@@ -1068,25 +1317,25 @@ namespace GuetDrcomGui
         {
             if (_isBusy) return;
             SetBusy(true);
-            SetStatus("#2563EB", "正在检测状态…", "直连门户 " + _client.ServerIp);
+            SetStatus("#6366F1", "检测中", "直连门户 " + _client.ServerIp + "（已绕过系统代理）");
 
             try
             {
                 bool online = await _client.CheckOnlineAsync(CancellationToken.None);
                 if (online)
                 {
-                    SetStatus("#10B981", "校园网已连接", "门户返回注销页，当前会话在线");
+                    SetStatus("#10B981", "在线", "校园网已连接，门户返回注销页");
                     AppendLog("状态检测：校园网在线 ✓");
                 }
                 else
                 {
-                    SetStatus("#F59E0B", "未登录校园网", "未检测到在线会话，可点击「一键登录」");
+                    SetStatus("#F59E0B", "未登录", "未检测到在线会话，可点击「连接校园网」");
                     if (!silentOnFail) AppendLog("状态检测：当前未登录校园网。");
                 }
             }
             catch (Exception ex)
             {
-                SetStatus("#EF4444", "门户不可达", "无法连接 " + _client.ServerIp + "（请确认已接入校园网）");
+                SetStatus("#F43F5E", "不可达", "无法连接门户 " + _client.ServerIp + "（请确认已接入校园网）");
                 AppendLog("状态检测失败：" + ex.Message);
             }
             finally
@@ -1098,12 +1347,16 @@ namespace GuetDrcomGui
         private async Task RunLoginAsync()
         {
             if (_isBusy) return;
-            if (!SaveConfigFromUi(true)) return;
+            if (!SaveConfigFromUi(false))
+            {
+                SaveConfigFromUi(true);
+                return;
+            }
 
             RefreshNetworkInfo(true);
             if (string.IsNullOrWhiteSpace(_network.ClientIp) || string.IsNullOrWhiteSpace(_network.ClientMac))
             {
-                SetStatus("#EF4444", "网络信息不完整", "无法获取本机 IPv4 或 MAC 地址");
+                SetStatus("#F43F5E", "异常", "无法获取本机 IPv4 或 MAC 地址");
                 AppendLog("[错误] 无法获取有效的 IPv4 或 MAC 地址。");
                 return;
             }
@@ -1115,7 +1368,8 @@ namespace GuetDrcomGui
             SetBusy(true);
             try
             {
-                SetStatus("#2563EB", "步骤 1/2：清理旧会话…", "正在向门户发送注销请求");
+                SetStatus("#6366F1", "认证中", "步骤 1/2：正在清理旧会话…");
+                _loginBtn.Content = "清理旧会话…";
                 AppendLog("[1/2] 正在注销旧会话…");
 
                 bool logoutOk = false;
@@ -1135,7 +1389,8 @@ namespace GuetDrcomGui
                     AppendLog("  旧会话已注销，等待 " + _client.LogoutDelay + " 秒让门户释放会话…");
                     for (int sec = _client.LogoutDelay; sec > 0; sec--)
                     {
-                        SetStatus("#2563EB", "等待会话释放 (" + sec + "s)…", "避免门户风控拦截，请稍候");
+                        SetStatus("#6366F1", "等待释放", "等待门户释放旧会话（" + sec + "s），避免风控拦截");
+                        _loginBtn.Content = "等待释放 " + sec + "s…";
                         await Task.Delay(1000);
                     }
                 }
@@ -1144,7 +1399,8 @@ namespace GuetDrcomGui
                     AppendLog("  当前无活跃旧会话，跳过等待直接登录。");
                 }
 
-                SetStatus("#2563EB", "步骤 2/2：正在认证…", "登录账号：" + account);
+                SetStatus("#6366F1", "认证中", "步骤 2/2：正在认证账号 " + account);
+                _loginBtn.Content = "正在认证…";
                 AppendLog("[2/2] 正在提交登录认证（" + account + "）…");
 
                 var loginRes = await _client.LoginAsync(account, password, _network, CancellationToken.None);
@@ -1152,7 +1408,7 @@ namespace GuetDrcomGui
 
                 if (loginRes.Item1)
                 {
-                    SetStatus("#10B981", "登录成功", "账号 " + account + " 已接入校园网");
+                    SetStatus("#10B981", "在线", "账号 " + account + " 已接入校园网");
                     AppendLog("✓ 登录成功！");
                 }
                 else
@@ -1160,17 +1416,18 @@ namespace GuetDrcomGui
                     string reason = string.IsNullOrWhiteSpace(loginRes.Item3)
                         ? "服务器未返回 result=1"
                         : loginRes.Item3;
-                    SetStatus("#EF4444", "登录失败", reason);
+                    SetStatus("#F43F5E", "失败", reason);
                     AppendLog("✗ 登录失败：" + reason);
                 }
             }
             catch (Exception ex)
             {
-                SetStatus("#EF4444", "登录请求异常", ex.Message);
+                SetStatus("#F43F5E", "异常", ex.Message);
                 AppendLog("✗ 请求异常：" + ex.Message);
             }
             finally
             {
+                _loginBtn.Content = "连接校园网";
                 SetBusy(false);
             }
         }
@@ -1181,30 +1438,30 @@ namespace GuetDrcomGui
             RefreshNetworkInfo(true);
             if (string.IsNullOrWhiteSpace(_network.ClientIp) || string.IsNullOrWhiteSpace(_network.ClientMac))
             {
-                SetStatus("#EF4444", "网络信息不完整", "无法获取本机 IPv4 或 MAC 地址");
+                SetStatus("#F43F5E", "异常", "无法获取本机 IPv4 或 MAC 地址");
                 return;
             }
 
             SetBusy(true);
-            SetStatus("#2563EB", "正在注销会话…", "向门户发送下线请求");
+            SetStatus("#6366F1", "注销中", "正在向门户发送下线请求…");
             try
             {
                 var res = await _client.LogoutAsync(_network, CancellationToken.None);
                 AppendLog("注销响应：" + TrimLog(res.Item2));
                 if (res.Item1)
                 {
-                    SetStatus("#F59E0B", "已注销校园网", "当前会话已安全下线");
+                    SetStatus("#F59E0B", "未登录", "当前会话已安全注销");
                     AppendLog("✓ 注销成功。");
                 }
                 else
                 {
-                    SetStatus("#F59E0B", "未返回注销成功", "当前可能已处于离线状态");
+                    SetStatus("#F59E0B", "未登录", "未返回注销成功，可能已处于离线状态");
                     AppendLog("! 注销未返回 result=1。");
                 }
             }
             catch (Exception ex)
             {
-                SetStatus("#EF4444", "注销失败", ex.Message);
+                SetStatus("#F43F5E", "异常", ex.Message);
                 AppendLog("✗ 注销异常：" + ex.Message);
             }
             finally
@@ -1236,18 +1493,43 @@ namespace GuetDrcomGui
             catch { }
 
             _isAutoEnabled = enabled;
-            if (enabled)
+            UpdateToggleSwitchVisual(enabled, true);
+        }
+
+        private void UpdateToggleSwitchVisual(bool on, bool animate)
+        {
+            if (_autoSwitchTrack == null || _autoSwitchThumb == null || _autoThumbTransform == null) return;
+            if (on)
             {
-                _autoStatusBadge.Text = "● 已启用";
-                _autoStatusBadge.Foreground = BrushFromHex("#059669");
-                _autoToggleBtn.Content = "关闭";
+                _autoSwitchTrack.Background = new MediaLinearGradientBrush(
+                    ColorFromHex("#6366F1"),
+                    ColorFromHex("#3B82F6"),
+                    new MediaPoint(0, 0),
+                    new MediaPoint(1, 0));
+                _autoSwitchTrack.BorderBrush = BrushFromHex("#818CF8");
+                _autoSwitchThumb.Background = BrushFromHex("#FFFFFF");
             }
             else
             {
-                _autoStatusBadge.Text = "○ 未启用";
-                _autoStatusBadge.Foreground = BrushFromHex("#64748B");
-                _autoToggleBtn.Content = "开启";
+                _autoSwitchTrack.Background = BrushFromHex("#262B3A");
+                _autoSwitchTrack.BorderBrush = BrushFromHex("#32394D");
+                _autoSwitchThumb.Background = BrushFromHex("#CBD5E1");
             }
+
+            double targetX = on ? 18.0 : 0.0;
+            if (animate)
+            {
+                var slide = new DoubleAnimation(targetX, TimeSpan.FromMilliseconds(160))
+                {
+                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+                };
+                _autoThumbTransform.BeginAnimation(TranslateTransform.XProperty, slide);
+            }
+            else
+            {
+                _autoThumbTransform.X = targetX;
+            }
+            _autoSwitchBtn.ToolTip = on ? "已启用后台保活，点击关闭" : "未启用后台保活，点击开启";
         }
 
         private async Task ToggleAutoTaskAsync()
@@ -1352,22 +1634,34 @@ namespace GuetDrcomGui
                 _passwordPlainBox.Text = _passwordBox.Password;
                 _passwordBox.Visibility = Visibility.Collapsed;
                 _passwordPlainBox.Visibility = Visibility.Visible;
-                _togglePwdBtn.Content = "隐藏";
+                _eyeIconPath.Data = Geometry.Parse("M 2,8 C 3.8,4.6 6.2,3 9,3 C 11.8,3 14.2,4.6 16,8 C 14.2,11.4 11.8,13 9,13 C 6.2,13 3.8,11.4 2,8 Z M 6.8,8 A 2.2,2.2 0 1 0 11.2,8 A 2.2,2.2 0 1 0 6.8,8 Z M 3,13 L 15,3");
+                _eyeIconPath.Stroke = BrushFromHex("#818CF8");
+                _togglePwdBtn.ToolTip = "隐藏密码";
             }
             else
             {
                 _passwordBox.Password = _passwordPlainBox.Text;
                 _passwordPlainBox.Visibility = Visibility.Collapsed;
                 _passwordBox.Visibility = Visibility.Visible;
-                _togglePwdBtn.Content = "显示";
+                _eyeIconPath.Data = Geometry.Parse("M 2,8 C 3.8,4.6 6.2,3 9,3 C 11.8,3 14.2,4.6 16,8 C 14.2,11.4 11.8,13 9,13 C 6.2,13 3.8,11.4 2,8 Z M 6.8,8 A 2.2,2.2 0 1 0 11.2,8 A 2.2,2.2 0 1 0 6.8,8 Z");
+                _eyeIconPath.Stroke = BrushFromHex("#64748B");
+                _togglePwdBtn.ToolTip = "显示密码";
             }
+            UpdatePasswordPlaceholder();
+        }
+
+        private void UpdatePasswordPlaceholder()
+        {
+            if (_passwordPlaceholder == null) return;
+            string val = _isPasswordVisible ? _passwordPlainBox.Text : _passwordBox.Password;
+            _passwordPlaceholder.Visibility = string.IsNullOrEmpty(val) ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void ToggleLogPanel()
         {
             _isLogExpanded = !_isLogExpanded;
             _logPanel.Visibility = _isLogExpanded ? Visibility.Visible : Visibility.Collapsed;
-            _logToggleBtn.Content = _isLogExpanded ? "▾ 收起运行日志" : "▸ 展开运行日志";
+            _logToggleBtn.Content = _isLogExpanded ? "▾ 实时日志" : "▸ 实时日志";
         }
 
         private void OpenLogFile()
@@ -1395,9 +1689,10 @@ namespace GuetDrcomGui
                 bool active = (i == index);
                 var btn = _carrierButtons[i];
                 btn.IsChecked = active;
-                btn.Background = active ? BrushFromHex("#2563EB") : BrushFromHex("#F1F5F9");
-                btn.Foreground = active ? MediaBrushes.White : BrushFromHex("#334155");
-                btn.BorderBrush = active ? BrushFromHex("#2563EB") : BrushFromHex("#E2E8F0");
+                btn.Background = active ? BrushFromHex("#1E2436") : MediaBrushes.Transparent;
+                btn.Foreground = active ? BrushFromHex("#F1F5F9") : BrushFromHex("#64748B");
+                btn.BorderBrush = active ? BrushFromHex("#3B4463") : MediaBrushes.Transparent;
+                btn.FontWeight = active ? FontWeights.Medium : FontWeights.Normal;
             }
             UpdateAccountPreview();
         }
@@ -1413,15 +1708,21 @@ namespace GuetDrcomGui
             else
             {
                 string suffix = ConfigStore.CarrierSuffixes[_selectedCarrierIndex];
-                _accountPreviewText.Text = "登录账号：" + sid + suffix + "（" + ConfigStore.CarrierNames[_selectedCarrierIndex] + "）";
+                _accountPreviewText.Text = "登录账号：" + sid + suffix;
             }
         }
 
-        private void SetStatus(string hexDot, string title, string sub)
+        private void SetStatus(string hexDot, string shortLabel, string subText)
         {
-            _statusDot.Fill = BrushFromHex(hexDot);
-            _statusTitleText.Text = title;
-            _statusSubText.Text = sub;
+            var c = ColorFromHex(hexDot);
+            var solid = BrushFromHex(hexDot);
+            _statusDot.Fill = solid;
+            _statusGlowDot.Fill = solid;
+            _statusPillText.Text = shortLabel;
+            _statusPillText.Foreground = BrushFromHex("#E2E8F0");
+            _statusPill.Background = new SolidColorBrush(MediaColor.FromArgb(24, c.R, c.G, c.B));
+            _statusPill.BorderBrush = new SolidColorBrush(MediaColor.FromArgb(72, c.R, c.G, c.B));
+            _statusSubText.Text = subText;
         }
 
         private void SetBusy(bool busy)
@@ -1431,7 +1732,7 @@ namespace GuetDrcomGui
             _logoutBtn.IsEnabled = !busy;
             _checkBtn.IsEnabled = !busy;
             _refreshNetBtn.IsEnabled = !busy;
-            _autoToggleBtn.IsEnabled = !busy;
+            _autoSwitchBtn.IsEnabled = !busy;
             _saveBtn.IsEnabled = !busy;
         }
 
@@ -1451,122 +1752,161 @@ namespace GuetDrcomGui
 
         // ---------------- UI 控件工厂 ----------------
 
-        private static TextBlock CreateFieldLabel(string text, double topMargin = 0)
+        private static Border CreateNetChip(string defaultText, out TextBlock label)
         {
-            return new TextBlock
+            label = new TextBlock
             {
-                Text = text,
-                FontSize = 11.5,
-                FontWeight = FontWeights.Medium,
-                Foreground = BrushFromHex("#475569"),
-                Margin = new Thickness(2, topMargin, 0, 4)
+                Text = defaultText,
+                FontSize = 11,
+                Foreground = BrushFromHex("#94A3B8"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
             };
-        }
-
-        private static TextBox CreateRoundedTextBox(string tooltip)
-        {
-            var tb = new TextBox
+            return new Border
             {
-                Height = 34,
-                Padding = new Thickness(10, 6, 10, 6),
-                FontSize = 13,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                Background = BrushFromHex("#F8FAFC"),
-                Foreground = BrushFromHex("#0F172A"),
-                BorderBrush = BrushFromHex("#CBD5E1"),
+                CornerRadius = new CornerRadius(8),
+                Background = BrushFromHex("#121621"),
+                BorderBrush = BrushFromHex("#202636"),
                 BorderThickness = new Thickness(1),
-                ToolTip = tooltip
+                Padding = new Thickness(8, 3, 8, 3),
+                Margin = new Thickness(0, 0, 6, 0),
+                Child = label
             };
-            tb.Template = CreateInputTemplate(false);
-            return tb;
         }
 
-        private static PasswordBox CreateRoundedPasswordBox()
+        private static Border CreateInputFrame(Thickness margin)
         {
-            var pb = new PasswordBox
+            return new Border
             {
-                Height = 34,
-                Padding = new Thickness(10, 6, 10, 6),
-                FontSize = 13,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                Background = BrushFromHex("#F8FAFC"),
-                Foreground = BrushFromHex("#0F172A"),
-                BorderBrush = BrushFromHex("#CBD5E1"),
-                BorderThickness = new Thickness(1)
+                CornerRadius = new CornerRadius(10),
+                Background = BrushFromHex("#090B10"),
+                BorderBrush = BrushFromHex("#1E2330"),
+                BorderThickness = new Thickness(1),
+                Margin = margin
             };
-            pb.Template = CreateInputTemplate(true);
-            return pb;
         }
 
-        private static ControlTemplate CreateInputTemplate(bool isPassword)
+        private static void SetInputFocused(Border frame, bool focused)
         {
-            var tpl = new ControlTemplate(isPassword ? typeof(PasswordBox) : typeof(TextBox));
-            var border = new FrameworkElementFactory(typeof(Border));
-            border.Name = "bd";
-            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
-            border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
-            border.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
-            border.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
-
-            var host = new FrameworkElementFactory(typeof(ScrollViewer));
-            host.Name = "PART_ContentHost";
-            host.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-            border.AppendChild(host);
-
-            tpl.VisualTree = border;
-
-            var focusTrigger = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
-            focusTrigger.Setters.Add(new Setter(Border.BorderBrushProperty, BrushFromHex("#2563EB"), "bd"));
-            focusTrigger.Setters.Add(new Setter(Border.BackgroundProperty, MediaBrushes.White, "bd"));
-            tpl.Triggers.Add(focusTrigger);
-            return tpl;
+            frame.BorderBrush = focused ? BrushFromHex("#6366F1") : BrushFromHex("#1E2330");
+            frame.Effect = focused
+                ? new DropShadowEffect
+                {
+                    BlurRadius = 10,
+                    ShadowDepth = 0,
+                    Opacity = 0.28,
+                    Color = ColorFromHex("#6366F1")
+                }
+                : null;
         }
 
-        private static ToggleButton CreateCarrierPill(string text)
+        private Button CreateEmbeddedEyeButton()
+        {
+            _eyeIconPath = new WpfPath
+            {
+                Data = Geometry.Parse("M 2,8 C 3.8,4.6 6.2,3 9,3 C 11.8,3 14.2,4.6 16,8 C 14.2,11.4 11.8,13 9,13 C 6.2,13 3.8,11.4 2,8 Z M 6.8,8 A 2.2,2.2 0 1 0 11.2,8 A 2.2,2.2 0 1 0 6.8,8 Z"),
+                Stroke = BrushFromHex("#64748B"),
+                StrokeThickness = 1.35,
+                Stretch = Stretch.None,
+                Width = 18,
+                Height = 16,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var btn = new Button
+            {
+                Content = _eyeIconPath,
+                Width = 34,
+                Height = 32,
+                Margin = new Thickness(0, 0, 2, 0),
+                Background = MediaBrushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand,
+                ToolTip = "显示密码"
+            };
+            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 8, BrushFromHex("#151924"), null);
+            return btn;
+        }
+
+        private static Button CreateRefreshIconButton()
+        {
+            var btn = new Button
+            {
+                Content = "↻",
+                Width = 26,
+                Height = 24,
+                FontSize = 13.5,
+                Foreground = BrushFromHex("#94A3B8"),
+                Background = BrushFromHex("#121621"),
+                BorderBrush = BrushFromHex("#202636"),
+                BorderThickness = new Thickness(1),
+                ToolTip = "刷新网络探测与在线状态",
+                Cursor = Cursors.Hand
+            };
+            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 8, BrushFromHex("#1E2436"), BrushFromHex("#F1F5F9"));
+            return btn;
+        }
+
+        private static ToggleButton CreateSegmentButton(string text)
         {
             var btn = new ToggleButton
             {
                 Content = text,
                 Height = 28,
-                Padding = new Thickness(10, 0, 10, 0),
-                Margin = new Thickness(0, 0, 6, 6),
                 FontSize = 12,
                 Cursor = Cursors.Hand,
-                BorderThickness = new Thickness(1)
+                BorderThickness = new Thickness(1),
+                Background = MediaBrushes.Transparent,
+                BorderBrush = MediaBrushes.Transparent
             };
-            btn.Template = CreateRoundedButtonTemplate(typeof(ToggleButton), 14, null);
+            btn.Template = CreateRoundedButtonTemplate(typeof(ToggleButton), 7, BrushFromHex("#171C2B"), null);
             return btn;
         }
 
         private static Button CreatePrimaryButton(string text, double height)
         {
-            var bg = new MediaLinearGradientBrush(
-                ColorFromHex("#2563EB"),
-                ColorFromHex("#1D4ED8"),
-                new MediaPoint(0, 0),
-                new MediaPoint(1, 0));
-            var hoverBg = new MediaLinearGradientBrush(
-                ColorFromHex("#1D4ED8"),
-                ColorFromHex("#1E40AF"),
-                new MediaPoint(0, 0),
-                new MediaPoint(1, 0));
+            var stops = new MediaGradientStopCollection
+            {
+                new MediaGradientStop(ColorFromHex("#4F46E5"), 0.0),
+                new MediaGradientStop(ColorFromHex("#2563EB"), 0.55),
+                new MediaGradientStop(ColorFromHex("#0EA5E9"), 1.0)
+            };
+            var hoverStops = new MediaGradientStopCollection
+            {
+                new MediaGradientStop(ColorFromHex("#6366F1"), 0.0),
+                new MediaGradientStop(ColorFromHex("#3B82F6"), 0.55),
+                new MediaGradientStop(ColorFromHex("#22D3EE"), 1.0)
+            };
 
             var btn = new Button
             {
                 Content = text,
                 Height = height,
-                FontSize = 13.5,
+                FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = MediaBrushes.White,
-                Background = bg,
-                BorderThickness = new Thickness(0),
-                Cursor = Cursors.Hand
+                Background = new MediaLinearGradientBrush(stops, new MediaPoint(0, 0), new MediaPoint(1, 0)),
+                BorderBrush = new SolidColorBrush(MediaColor.FromArgb(65, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                Effect = new DropShadowEffect
+                {
+                    BlurRadius = 16,
+                    ShadowDepth = 2,
+                    Direction = 270,
+                    Opacity = 0.34,
+                    Color = ColorFromHex("#4F46E5")
+                }
             };
-            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 10, hoverBg);
+            btn.Template = CreateRoundedButtonTemplate(
+                typeof(Button),
+                11,
+                new MediaLinearGradientBrush(hoverStops, new MediaPoint(0, 0), new MediaPoint(1, 0)),
+                null);
             return btn;
         }
 
-        private static Button CreateSecondaryButton(string text, double width, double height)
+        private static Button CreateGlassButton(string text, double height)
         {
             var btn = new Button
             {
@@ -1574,24 +1914,23 @@ namespace GuetDrcomGui
                 Height = height,
                 FontSize = 12.5,
                 FontWeight = FontWeights.Medium,
-                Foreground = BrushFromHex("#334155"),
-                Background = BrushFromHex("#FFFFFF"),
-                BorderBrush = BrushFromHex("#CBD5E1"),
+                Foreground = BrushFromHex("#CBD5E1"),
+                Background = BrushFromHex("#161A26"),
+                BorderBrush = BrushFromHex("#262C3D"),
                 BorderThickness = new Thickness(1),
                 Cursor = Cursors.Hand
             };
-            if (!double.IsNaN(width)) btn.Width = width;
-            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 9, BrushFromHex("#F1F5F9"));
+            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 11, BrushFromHex("#1E2436"), BrushFromHex("#F1F5F9"));
             return btn;
         }
 
-        private static Button CreateIconButton(string symbol, string tooltip, string fgHex, string hoverHex)
+        private static Button CreateWindowIconButton(string symbol, string tooltip, string fgHex, string hoverFgHex, string hoverBgHex)
         {
             var btn = new Button
             {
                 Content = symbol,
                 Width = 28,
-                Height = 28,
+                Height = 26,
                 Margin = new Thickness(4, 0, 0, 0),
                 FontSize = 11.5,
                 Foreground = BrushFromHex(fgHex),
@@ -1600,27 +1939,64 @@ namespace GuetDrcomGui
                 ToolTip = tooltip,
                 Cursor = Cursors.Hand
             };
-            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 7, BrushFromHex(hoverHex));
+            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 7, BrushFromHex(hoverBgHex), BrushFromHex(hoverFgHex));
             return btn;
         }
 
-        private static Button CreateGhostLinkButton(string text)
+        private static Button CreateGhostLinkButton(string text, string fgHex, string hoverBgHex)
         {
             var btn = new Button
             {
                 Content = text,
                 FontSize = 11.5,
-                Foreground = BrushFromHex("#2563EB"),
+                Foreground = BrushFromHex(fgHex),
                 Background = MediaBrushes.Transparent,
                 BorderThickness = new Thickness(0),
-                Padding = new Thickness(4, 2, 4, 2),
+                Padding = new Thickness(5, 2, 5, 2),
                 Cursor = Cursors.Hand
             };
-            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 6, BrushFromHex("#EFF6FF"));
+            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 6, BrushFromHex(hoverBgHex), null);
             return btn;
         }
 
-        private static ControlTemplate CreateRoundedButtonTemplate(Type targetType, double radius, MediaBrush hoverBrush)
+        private static Button CreateToggleSwitch(out Border track, out Border thumb, out TranslateTransform thumbTransform)
+        {
+            thumbTransform = new TranslateTransform(0, 0);
+            thumb = new Border
+            {
+                Width = 16,
+                Height = 16,
+                CornerRadius = new CornerRadius(8),
+                Background = BrushFromHex("#CBD5E1"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(2, 0, 0, 0),
+                RenderTransform = thumbTransform
+            };
+            track = new Border
+            {
+                Width = 40,
+                Height = 22,
+                CornerRadius = new CornerRadius(11),
+                Background = BrushFromHex("#262B3A"),
+                BorderBrush = BrushFromHex("#32394D"),
+                BorderThickness = new Thickness(1),
+                Child = thumb
+            };
+            var btn = new Button
+            {
+                Content = track,
+                Background = MediaBrushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                Cursor = Cursors.Hand,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            btn.Template = CreateRoundedButtonTemplate(typeof(Button), 12, null, null);
+            return btn;
+        }
+
+        private static ControlTemplate CreateRoundedButtonTemplate(Type targetType, double radius, MediaBrush hoverBrush, MediaBrush hoverFgBrush)
         {
             var tpl = new ControlTemplate(targetType);
             var bd = new FrameworkElementFactory(typeof(Border));
@@ -1632,21 +2008,23 @@ namespace GuetDrcomGui
             bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
 
             var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.Name = "cp";
             cp.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
             cp.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
             bd.AppendChild(cp);
 
             tpl.VisualTree = bd;
 
-            if (hoverBrush != null)
+            if (hoverBrush != null || hoverFgBrush != null)
             {
                 var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-                hover.Setters.Add(new Setter(Border.BackgroundProperty, hoverBrush, "bd"));
+                if (hoverBrush != null) hover.Setters.Add(new Setter(Border.BackgroundProperty, hoverBrush, "bd"));
+                if (hoverFgBrush != null) hover.Setters.Add(new Setter(Control.ForegroundProperty, hoverFgBrush));
                 tpl.Triggers.Add(hover);
             }
 
             var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-            disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.55, "bd"));
+            disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.5, "bd"));
             tpl.Triggers.Add(disabled);
 
             return tpl;
@@ -1669,19 +2047,27 @@ namespace GuetDrcomGui
             using (var bmp = new Bitmap(32, 32))
             using (var g = Graphics.FromImage(bmp))
             {
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (var brush = new System.Drawing.Drawing2D.LinearGradientBrush(
-                    new System.Drawing.Rectangle(0, 0, 32, 32),
-                    System.Drawing.Color.FromArgb(37, 99, 235),
-                    System.Drawing.Color.FromArgb(6, 182, 212),
-                    45f))
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var bg = new DrawingSolidBrush(DrawingColor.FromArgb(11, 13, 18)))
                 {
-                    g.FillEllipse(brush, 1, 1, 30, 30);
+                    g.FillEllipse(bg, 1, 1, 30, 30);
                 }
-                using (var font = new Font("Segoe UI", 16, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                using (var borderPen = new DrawingPen(DrawingColor.FromArgb(46, 54, 78), 1.5f))
                 {
-                    g.DrawString("G", font, System.Drawing.Brushes.White, new RectangleF(0, 1, 32, 32), sf);
+                    g.DrawEllipse(borderPen, 1.5f, 1.5f, 29, 29);
+                }
+                using (var grad = new DrawingLinearGradientBrush(
+                    new DrawingRect(4, 4, 24, 24),
+                    DrawingColor.FromArgb(129, 140, 248),
+                    DrawingColor.FromArgb(34, 211, 238),
+                    45f))
+                using (var arcPen = new DrawingPen(grad, 2.8f))
+                {
+                    arcPen.StartCap = LineCap.Round;
+                    arcPen.EndCap = LineCap.Round;
+                    g.DrawArc(arcPen, 6, 7, 20, 18, 195, 145);
+                    g.DrawArc(arcPen, 6, 7, 20, 18, 15, 145);
+                    g.FillEllipse(grad, 13.5f, 13.5f, 5, 5);
                 }
                 IntPtr hIcon = bmp.GetHicon();
                 return DrawingIcon.FromHandle(hIcon);
