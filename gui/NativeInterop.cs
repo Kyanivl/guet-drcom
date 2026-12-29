@@ -73,14 +73,14 @@ namespace GuetDrcomGui
             public IntPtr hBalloonIcon;
         }
 
-        public static void ApplyWin11DarkChrome(IntPtr hwnd)
+        public static void ApplyWin11Chrome(IntPtr hwnd, bool isDark)
         {
             if (hwnd == IntPtr.Zero) return;
-            int dark = 1;
+            int dark = isDark ? 1 : 0;
             try { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); } catch { }
             int round = DWMWCP_ROUND;
             try { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int)); } catch { }
-            int borderColor = 0x002A2626; // BGR for #26262A
+            int borderColor = isDark ? 0x002A2626 : 0x00D8D4D4; // BGR for #26262A / #D4D4D8
             try { DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int)); } catch { }
         }
 

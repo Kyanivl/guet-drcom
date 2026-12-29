@@ -26,6 +26,7 @@ namespace GuetDrcomGui
         public string Account { get; set; }
         public string PasswordEncrypted { get; set; }
         public bool? MinimizeToTray { get; set; }
+        public string Theme { get; set; }
         public double? WindowLeft { get; set; }
         public double? WindowTop { get; set; }
     }
@@ -393,7 +394,7 @@ namespace GuetDrcomGui
             }
         }
 
-        public static void Save(string path, string studentId, string plainPassword, int carrierIndex, bool minimizeToTray, double? winLeft = null, double? winTop = null)
+        public static void Save(string path, string studentId, string plainPassword, int carrierIndex, bool minimizeToTray, string theme = null, double? winLeft = null, double? winTop = null)
         {
             if (carrierIndex < 0 || carrierIndex >= CarrierNames.Length) carrierIndex = 0;
             DrcomConfig existing = null;
@@ -411,6 +412,7 @@ namespace GuetDrcomGui
                 Account = account,
                 PasswordEncrypted = EncryptPassword(plainPassword),
                 MinimizeToTray = minimizeToTray,
+                Theme = !string.IsNullOrWhiteSpace(theme) ? theme : (existing != null && !string.IsNullOrWhiteSpace(existing.Theme) ? existing.Theme : "dark"),
                 WindowLeft = winLeft.HasValue ? winLeft : (existing != null ? existing.WindowLeft : null),
                 WindowTop = winTop.HasValue ? winTop : (existing != null ? existing.WindowTop : null)
             };
@@ -418,7 +420,7 @@ namespace GuetDrcomGui
             WriteConfigAtomic(path, cfg);
         }
 
-        public static void TryUpdatePreferences(string path, bool? minimizeToTray, double? winLeft, double? winTop)
+        public static void TryUpdatePreferences(string path, bool? minimizeToTray, double? winLeft, double? winTop, string theme = null)
         {
             if (!File.Exists(path)) return;
             try
@@ -427,6 +429,7 @@ namespace GuetDrcomGui
                 var cfg = Json.Deserialize<DrcomConfig>(raw);
                 if (cfg == null) return;
                 if (minimizeToTray.HasValue) cfg.MinimizeToTray = minimizeToTray.Value;
+                if (!string.IsNullOrWhiteSpace(theme)) cfg.Theme = theme;
                 if (winLeft.HasValue && !double.IsNaN(winLeft.Value)) cfg.WindowLeft = Math.Round(winLeft.Value);
                 if (winTop.HasValue && !double.IsNaN(winTop.Value)) cfg.WindowTop = Math.Round(winTop.Value);
                 WriteConfigAtomic(path, cfg);
@@ -458,6 +461,7 @@ namespace GuetDrcomGui
         {
             Func<string, string> esc = s => Json.Serialize(s ?? "");
             bool toTray = cfg.MinimizeToTray.HasValue ? cfg.MinimizeToTray.Value : true;
+            string theme = string.IsNullOrWhiteSpace(cfg.Theme) ? "dark" : cfg.Theme;
             var sb = new StringBuilder();
             sb.AppendLine("{");
             sb.AppendLine("  \"StudentId\": " + esc(cfg.StudentId) + ",");
@@ -465,15 +469,16 @@ namespace GuetDrcomGui
             sb.AppendLine("  \"CarrierName\": " + esc(cfg.CarrierName) + ",");
             sb.AppendLine("  \"Account\": " + esc(cfg.Account) + ",");
             sb.AppendLine("  \"PasswordEncrypted\": " + esc(cfg.PasswordEncrypted) + ",");
+            sb.AppendLine("  \"MinimizeToTray\": " + (toTray ? "true" : "false") + ",");
             if (cfg.WindowLeft.HasValue && cfg.WindowTop.HasValue)
             {
-                sb.AppendLine("  \"MinimizeToTray\": " + (toTray ? "true" : "false") + ",");
+                sb.AppendLine("  \"Theme\": " + esc(theme) + ",");
                 sb.AppendLine("  \"WindowLeft\": " + ((int)Math.Round(cfg.WindowLeft.Value)) + ",");
                 sb.AppendLine("  \"WindowTop\": " + ((int)Math.Round(cfg.WindowTop.Value)));
             }
             else
             {
-                sb.AppendLine("  \"MinimizeToTray\": " + (toTray ? "true" : "false"));
+                sb.AppendLine("  \"Theme\": " + esc(theme));
             }
             sb.Append("}");
             return sb.ToString();
