@@ -120,7 +120,7 @@ namespace GuetDrcomGui
             ForceLogoutDelay = Environment.GetEnvironmentVariable("FORCE_LOGOUT_DELAY") == "1";
 
             _handler = new HttpClientHandler { UseProxy = false };
-            _http = new HttpClient(_handler) { Timeout = TimeSpan.FromSeconds(8) };
+            _http = new HttpClient(_handler) { Timeout = Timeout.InfiniteTimeSpan };
             _http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "*/*");
             try
             {
@@ -265,10 +265,14 @@ namespace GuetDrcomGui
 
         public async Task<bool> CheckOnlineAsync(CancellationToken ct)
         {
-            var resp = await _http.GetAsync(StatusUrl, ct);
-            var bytes = await resp.Content.ReadAsByteArrayAsync();
-            string page = DecodeGbkPreferred(bytes);
-            return page.Contains("注销页");
+            using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                cts.CancelAfter(TimeSpan.FromSeconds(6));
+                var resp = await _http.GetAsync(StatusUrl, cts.Token);
+                var bytes = await resp.Content.ReadAsByteArrayAsync();
+                string page = DecodeGbkPreferred(bytes);
+                return page.Contains("注销页");
+            }
         }
 
         public async Task<Tuple<bool, string>> LogoutAsync(NetworkSnapshot net, CancellationToken ct)
@@ -292,7 +296,7 @@ namespace GuetDrcomGui
                 Tuple.Create("v", ts.ToString()),
                 Tuple.Create("lang", "zh")
             };
-            string body = await SendQueryAsync(LogoutUrl, pairs, ct);
+            string body = await SendQueryAsync(LogoutUrl, pairs, TimeSpan.FromSeconds(8), ct);
             bool ok = IsResultSuccess(body);
             return Tuple.Create(ok, body);
         }
@@ -319,20 +323,24 @@ namespace GuetDrcomGui
                 Tuple.Create("v", ts.ToString()),
                 Tuple.Create("lang", "zh")
             };
-            string body = await SendQueryAsync(LoginUrl, pairs, ct);
+            string body = await SendQueryAsync(LoginUrl, pairs, TimeSpan.FromSeconds(18), ct);
             bool ok = IsResultSuccess(body);
             string detail = ok ? "" : ExtractErrorDetail(body);
             return Tuple.Create(ok, body, detail);
         }
 
-        private async Task<string> SendQueryAsync(string baseUrl, IEnumerable<Tuple<string, string>> pairs, CancellationToken ct)
+        private async Task<string> SendQueryAsync(string baseUrl, IEnumerable<Tuple<string, string>> pairs, TimeSpan timeout, CancellationToken ct)
         {
             string query = string.Join("&", pairs.Select(p =>
                 Uri.EscapeDataString(p.Item1 ?? "") + "=" + Uri.EscapeDataString(p.Item2 ?? "")));
             string url = baseUrl + "?" + query;
-            var resp = await _http.GetAsync(url, ct);
-            var bytes = await resp.Content.ReadAsByteArrayAsync();
-            return DecodeUtf8OrGbk(bytes);
+            using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                cts.CancelAfter(timeout);
+                var resp = await _http.GetAsync(url, cts.Token);
+                var bytes = await resp.Content.ReadAsByteArrayAsync();
+                return DecodeUtf8OrGbk(bytes);
+            }
         }
 
         private static bool IsResultSuccess(string body)
@@ -714,7 +722,7 @@ namespace GuetDrcomGui
                 StartStatusPulse();
                 LoadSavedConfig();
                 RefreshNetworkInfo(false);
-                RefreshAutoTaskStatus();
+                RefreshAutoTaskStatus(false);
                 await RunCheckAsync(true);
             };
 
@@ -1501,14 +1509,24 @@ namespace GuetDrcomGui
                 _loginBtn.Content = "正在认证…";
                 AppendLog("[2/2] 正在提交登录认证（" + account + "）…");
 
-                var loginRes = await _client.LoginAsync(account, password, _network, CancellationToken.None);
-                AppendLog("  登录响应：" + TrimLog(loginRes.Item2));
-
-                if (loginRes.Item1)
+                Tuple<bool, string, string> loginRes = null;
+                Exception loginEx = null;
+                try
                 {
-                    SetStatus("#A1A1AA", "核验中", "接口已返回成功，正在向门户确认会话状态…");
+                    loginRes = await _client.LoginAsync(account, password, _network, CancellationToken.None);
+                    AppendLog("  登录响应：" + TrimLog(loginRes.Item2));
+                }
+                catch (Exception ex)
+                {
+                    loginEx = ex;
+                    AppendLog("  登录请求超时或中断（" + ex.Message + "），正在核验是否已实际放行…");
+                }
+
+                if (loginEx != null || (loginRes != null && loginRes.Item1))
+                {
+                    SetStatus("#A1A1AA", "核验中", "正在向门户确认会话状态…");
                     _loginBtn.Content = "核验状态…";
-                    await Task.Delay(1000);
+                    await Task.Delay(1200);
 
                     bool verified = false;
                     try
@@ -1523,7 +1541,12 @@ namespace GuetDrcomGui
                     if (verified)
                     {
                         SetStatus("#10B981", "在线", "账号 " + account + " 已接入校园网");
-                        AppendLog("✓ 登录成功，门户已确认在线！");
+                        AppendLog(loginEx != null ? "✓ 登录已生效（门户响应较慢，核验确认在线）！" : "✓ 登录成功，门户已确认在线！");
+                    }
+                    else if (loginEx != null)
+                    {
+                        SetStatus("#F43F5E", "异常", "登录请求超时且门户未在线");
+                        AppendLog("✗ 请求超时且核验未在线：" + loginEx.Message);
                     }
                     else
                     {
@@ -1533,7 +1556,7 @@ namespace GuetDrcomGui
                 }
                 else
                 {
-                    string reason = string.IsNullOrWhiteSpace(loginRes.Item3)
+                    string reason = (loginRes == null || string.IsNullOrWhiteSpace(loginRes.Item3))
                         ? "服务器未返回 result=1"
                         : loginRes.Item3;
                     SetStatus("#F43F5E", "失败", reason);
@@ -1590,7 +1613,7 @@ namespace GuetDrcomGui
             }
         }
 
-        private void RefreshAutoTaskStatus()
+        private void RefreshAutoTaskStatus(bool animate = true)
         {
             bool enabled = false;
             try
@@ -1600,20 +1623,20 @@ namespace GuetDrcomGui
                     FileName = "schtasks.exe",
                     Arguments = "/Query /TN \"\\GUET_DrCOM_AutoReconnect\"",
                     UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
+                    CreateNoWindow = true
                 };
                 using (var p = Process.Start(psi))
                 {
-                    p.WaitForExit(3000);
-                    enabled = (p.ExitCode == 0);
+                    if (p != null && p.WaitForExit(5000))
+                    {
+                        enabled = (p.ExitCode == 0);
+                    }
                 }
             }
             catch { }
 
             _isAutoEnabled = enabled;
-            UpdateToggleSwitchVisual(enabled, true);
+            UpdateToggleSwitchVisual(enabled, animate);
         }
 
         private void ToggleMinimizeToTray()
@@ -1688,7 +1711,8 @@ namespace GuetDrcomGui
                         AppendLog("  " + line.Trim());
                 }
 
-                RefreshAutoTaskStatus();
+                await Task.Delay(250);
+                RefreshAutoTaskStatus(true);
                 if (result.Item1 == 0 && _isAutoEnabled == enable)
                 {
                     AppendLog(enable ? "✓ 开机自启与掉线重连已启用（直接由 GUI 静默后台执行）。" : "✓ 自动重连计划任务已关闭。");
@@ -1697,6 +1721,13 @@ namespace GuetDrcomGui
                 {
                     AppendLog("✗ 计划任务操作未生效（退出码 " + result.Item1 + "）。");
                 }
+            }
+            catch (System.ComponentModel.Win32Exception wex)
+            {
+                if (wex.NativeErrorCode == 1223)
+                    AppendLog("! 已取消管理员权限（UAC）授权。");
+                else
+                    AppendLog("✗ 计划任务操作异常：" + wex.Message);
             }
             catch (Exception ex)
             {
@@ -2391,20 +2422,38 @@ Write-Output '已移除自动重连计划任务'
 
                 try
                 {
-                    var li = client.LoginAsync(cfg.Account, plainPwd, net, CancellationToken.None).GetAwaiter().GetResult();
-                    if (li.Item1)
+                    Tuple<bool, string, string> li = null;
+                    Exception loginEx = null;
+                    try
                     {
-                        Thread.Sleep(1000);
+                        li = client.LoginAsync(cfg.Account, plainPwd, net, CancellationToken.None).GetAwaiter().GetResult();
+                    }
+                    catch (Exception ex)
+                    {
+                        loginEx = ex;
+                    }
+
+                    if (loginEx != null || (li != null && li.Item1))
+                    {
+                        Thread.Sleep(1200);
                         bool verified = false;
                         try { verified = client.CheckOnlineAsync(CancellationToken.None).GetAwaiter().GetResult(); } catch { }
-                        WriteLog(logPath, verified
-                            ? "✓ 自动重连成功（" + cfg.Account + "）。"
-                            : "! 自动重连接口返回成功但门户未放行：" + (li.Item2 ?? ""));
-                        return verified ? 0 : 1;
+                        if (verified)
+                        {
+                            WriteLog(logPath, "✓ 自动重连成功（" + cfg.Account + "）。");
+                            return 0;
+                        }
+                        if (loginEx != null)
+                        {
+                            WriteLog(logPath, "✗ 自动重连超时且未在线：" + loginEx.Message);
+                            return 1;
+                        }
+                        WriteLog(logPath, "! 自动重连接口返回成功但门户未放行：" + (li.Item2 ?? ""));
+                        return 1;
                     }
                     else
                     {
-                        WriteLog(logPath, "✗ 自动重连失败：" + (string.IsNullOrWhiteSpace(li.Item3) ? li.Item2 : li.Item3));
+                        WriteLog(logPath, "✗ 自动重连失败：" + (li == null ? "空响应" : (string.IsNullOrWhiteSpace(li.Item3) ? li.Item2 : li.Item3)));
                         return 1;
                     }
                 }

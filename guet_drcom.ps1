@@ -525,7 +525,7 @@ function Invoke-DrcomRequest {
     $handler.UseProxy = $false
     $client = New-Object System.Net.Http.HttpClient($handler)
     try {
-        $client.Timeout = [TimeSpan]::FromSeconds(8)
+        $client.Timeout = [TimeSpan]::FromSeconds(18)
         [void]$client.DefaultRequestHeaders.TryAddWithoutValidation('Accept', '*/*')
         $client.DefaultRequestHeaders.Referrer = [Uri]("http://$ServerIP/")
         $bytes = $client.GetByteArrayAsync($url).GetAwaiter().GetResult()
@@ -671,7 +671,7 @@ function Invoke-CampusCheck {
         $handler = New-Object System.Net.Http.HttpClientHandler
         $handler.UseProxy = $false
         $client = New-Object System.Net.Http.HttpClient($handler)
-        $client.Timeout = [TimeSpan]::FromSeconds(8)
+        $client.Timeout = [TimeSpan]::FromSeconds(18)
         try {
             $bytes = $client.GetByteArrayAsync($StatusUrl).GetAwaiter().GetResult()
         } finally {
