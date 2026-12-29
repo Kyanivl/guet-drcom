@@ -1473,8 +1473,18 @@ namespace GuetDrcomGui
             string account = studentId + ConfigStore.CarrierSuffixes[_selectedCarrierIndex];
 
             SetBusy(true);
+            Mutex opMutex = null;
+            bool opLockAcquired = false;
             try
             {
+                try
+                {
+                    opMutex = new Mutex(false, HeadlessChecker.BuildMutexName(_baseDir));
+                    try { opLockAcquired = opMutex.WaitOne(TimeSpan.FromSeconds(2)); }
+                    catch (AbandonedMutexException) { opLockAcquired = true; }
+                }
+                catch { }
+
                 SetStatus("#A1A1AA", "认证中", "步骤 1/2：正在清理旧会话…");
                 _loginBtn.Content = "清理旧会话…";
                 AppendLog("[1/2] 正在注销旧会话…");
@@ -1523,7 +1533,11 @@ namespace GuetDrcomGui
                     AppendLog("  登录请求超时或中断（" + ex.Message + "），正在核验是否已实际放行…");
                 }
 
-                if (loginEx != null || (loginRes != null && loginRes.Item1))
+                bool alreadyOnlineResp = loginRes != null &&
+                    !string.IsNullOrWhiteSpace(loginRes.Item2) &&
+                    loginRes.Item2.IndexOf("clientip online", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                if (loginEx != null || (loginRes != null && loginRes.Item1) || alreadyOnlineResp)
                 {
                     SetStatus("#A1A1AA", "核验中", "正在向门户确认会话状态…");
                     _loginBtn.Content = "核验状态…";
@@ -1542,7 +1556,12 @@ namespace GuetDrcomGui
                     if (verified)
                     {
                         SetStatus("#10B981", "在线", "账号 " + account + " 已接入校园网");
-                        AppendLog(loginEx != null ? "✓ 登录已生效（门户响应较慢，核验确认在线）！" : "✓ 登录成功，门户已确认在线！");
+                        if (alreadyOnlineResp)
+                            AppendLog("✓ 当前设备已在线（门户返回 clientip online，核验确认在线）。");
+                        else if (loginEx != null)
+                            AppendLog("✓ 登录已生效（门户响应较慢，核验确认在线）！");
+                        else
+                            AppendLog("✓ 登录成功，门户已确认在线！");
                     }
                     else if (loginEx != null)
                     {
@@ -1552,7 +1571,7 @@ namespace GuetDrcomGui
                     else
                     {
                         SetStatus("#F59E0B", "未生效", "接口返回成功但门户未放行，请查看下方日志或检查运营商/代理");
-                        AppendLog("! 警告：登录接口返回 result=1，但门户状态页未检测到“注销页”（可能运营商账号后缀/欠费/多端超限/TUN 代理干扰）。");
+                        AppendLog("! 警告：门户未检测到“注销页”（可能运营商账号后缀/欠费/多端超限/TUN 代理干扰）。");
                     }
                 }
                 else
@@ -1571,6 +1590,11 @@ namespace GuetDrcomGui
             }
             finally
             {
+                if (opMutex != null)
+                {
+                    if (opLockAcquired) { try { opMutex.ReleaseMutex(); } catch { } }
+                    opMutex.Dispose();
+                }
                 _loginBtn.Content = "连接校园网";
                 SetBusy(false);
             }
@@ -1619,10 +1643,20 @@ namespace GuetDrcomGui
             bool enabled = false;
             try
             {
-                using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\GUET_DrCOM_AutoReconnect"))
+                using (var hklm64 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                using (var key = hklm64.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\GUET_DrCOM_AutoReconnect"))
                 {
                     if (key != null) enabled = true;
                 }
+            }
+            catch (System.Security.SecurityException)
+            {
+                // 子键存在但普通用户无权打开 -> 说明计划任务确实存在
+                enabled = true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                enabled = true;
             }
             catch { }
 
@@ -2489,7 +2523,7 @@ Write-Output '已移除自动重连计划任务'
             }
         }
 
-        private static string BuildMutexName(string dir)
+        internal static string BuildMutexName(string dir)
         {
             using (var sha1 = SHA1.Create())
             {
