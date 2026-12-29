@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -1618,22 +1619,45 @@ namespace GuetDrcomGui
             bool enabled = false;
             try
             {
-                var psi = new ProcessStartInfo
+                using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\GUET_DrCOM_AutoReconnect"))
                 {
-                    FileName = "schtasks.exe",
-                    Arguments = "/Query /TN \"\\GUET_DrCOM_AutoReconnect\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    if (p != null && p.WaitForExit(5000))
-                    {
-                        enabled = (p.ExitCode == 0);
-                    }
+                    if (key != null) enabled = true;
                 }
             }
             catch { }
+
+            if (!enabled)
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = "schtasks.exe",
+                        Arguments = "/Query /TN \"\\GUET_DrCOM_AutoReconnect\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    };
+                    using (var p = Process.Start(psi))
+                    {
+                        if (p != null)
+                        {
+                            string stderr = p.StandardError.ReadToEnd();
+                            p.StandardOutput.ReadToEnd();
+                            if (p.WaitForExit(4000))
+                            {
+                                if (p.ExitCode == 0 ||
+                                    (!string.IsNullOrEmpty(stderr) && (stderr.Contains("拒绝访问") || stderr.IndexOf("Access is denied", StringComparison.OrdinalIgnoreCase) >= 0)))
+                                {
+                                    enabled = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
 
             _isAutoEnabled = enabled;
             UpdateToggleSwitchVisual(enabled, animate);
