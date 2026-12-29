@@ -10,6 +10,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -48,6 +49,12 @@ using DrawingRect = System.Drawing.Rectangle;
 using DrawingLinearGradientBrush = System.Drawing.Drawing2D.LinearGradientBrush;
 using DrawingSolidBrush = System.Drawing.SolidBrush;
 using WpfPath = System.Windows.Shapes.Path;
+
+[assembly: AssemblyTitle("GUET Dr.COM 校园网认证")]
+[assembly: AssemblyDescription("桂林电子科技大学（GUET）校园网轻量原生客户端")]
+[assembly: AssemblyProduct("GUET Dr.COM")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace GuetDrcomGui
 {
@@ -720,6 +727,7 @@ namespace GuetDrcomGui
 
             Loaded += async (s, e) =>
             {
+                if (_trayIcon != null) _trayIcon.Visible = true;
                 StartStatusPulse();
                 LoadSavedConfig();
                 RefreshNetworkInfo(false);
@@ -732,6 +740,7 @@ namespace GuetDrcomGui
                 if (!_allowExit && _minimizeToTray)
                 {
                     e.Cancel = true;
+                    if (_trayIcon != null) _trayIcon.Visible = true;
                     Hide();
                     if (!_shownTrayTip && _trayIcon != null)
                     {
@@ -2312,18 +2321,22 @@ Write-Output '已移除自动重连计划任务'
 
         private static DrawingIcon CreateAppIcon()
         {
-            using (var bmp = new Bitmap(32, 32))
+            try
+            {
+                string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                var associated = DrawingIcon.ExtractAssociatedIcon(exePath);
+                if (associated != null) return associated;
+            }
+            catch { }
+
+            using (var bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 using (var bg = new DrawingSolidBrush(DrawingColor.FromArgb(20, 20, 22)))
-                {
                     g.FillEllipse(bg, 1, 1, 30, 30);
-                }
-                using (var borderPen = new DrawingPen(DrawingColor.FromArgb(63, 63, 70), 1.4f))
-                {
+                using (var borderPen = new DrawingPen(DrawingColor.FromArgb(72, 72, 80), 1.4f))
                     g.DrawEllipse(borderPen, 1.5f, 1.5f, 29, 29);
-                }
                 using (var whiteBrush = new DrawingSolidBrush(DrawingColor.FromArgb(244, 244, 245)))
                 {
                     var pts = new[]
@@ -2337,8 +2350,29 @@ Write-Output '已移除自动重连计划任务'
                     };
                     g.FillPolygon(whiteBrush, pts);
                 }
-                IntPtr hIcon = bmp.GetHicon();
-                return DrawingIcon.FromHandle(hIcon);
+
+                using (var pngStream = new MemoryStream())
+                using (var icoStream = new MemoryStream())
+                using (var bw = new BinaryWriter(icoStream))
+                {
+                    bmp.Save(pngStream, System.Drawing.Imaging.ImageFormat.Png);
+                    byte[] pngBytes = pngStream.ToArray();
+                    bw.Write((ushort)0);
+                    bw.Write((ushort)1);
+                    bw.Write((ushort)1);
+                    bw.Write((byte)32);
+                    bw.Write((byte)32);
+                    bw.Write((byte)0);
+                    bw.Write((byte)0);
+                    bw.Write((ushort)1);
+                    bw.Write((ushort)32);
+                    bw.Write((uint)pngBytes.Length);
+                    bw.Write((uint)22);
+                    bw.Write(pngBytes);
+                    bw.Flush();
+                    icoStream.Position = 0;
+                    return new DrawingIcon(icoStream);
+                }
             }
         }
     }

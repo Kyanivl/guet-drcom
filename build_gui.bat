@@ -9,6 +9,7 @@ rem ==========================================================================
 
 set "SCRIPT_DIR=%~dp0"
 set "SRC=%SCRIPT_DIR%gui\GuetDrcomGui.cs"
+set "ICO=%SCRIPT_DIR%gui\app.ico"
 set "OUT=%SCRIPT_DIR%guet_drcom_gui.exe"
 
 set "FW_DIR=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
@@ -24,8 +25,11 @@ if not exist "%SRC%" (
     exit /b 1
 )
 
+set "ICON_ARG="
+if exist "%ICO%" set "ICON_ARG=/win32icon:%ICO%"
+
 echo Building lightweight native WPF GUI...
-"%FW_DIR%\csc.exe" /nologo /target:winexe /optimize+ /utf8output ^
+"%FW_DIR%\csc.exe" /nologo /target:winexe /optimize+ /utf8output %ICON_ARG% ^
     /out:"%OUT%" ^
     /r:"%FW_DIR%\WPF\PresentationCore.dll" ^
     /r:"%FW_DIR%\WPF\PresentationFramework.dll" ^
