@@ -11,8 +11,10 @@ STATUS_URL=${STATUS_URL:-http://${SERVER_IP}/}
 LOGOUT_URL=${LOGOUT_URL:-http://${SERVER_IP}:801/eportal/portal/logout}
 LOGIN_URL=${LOGIN_URL:-http://${SERVER_IP}/drcom/login}
 LOGOUT_DELAY=${LOGOUT_DELAY:-16}
+FORCE_LOGOUT_DELAY=${FORCE_LOGOUT_DELAY:-0}
 DRY_RUN=${DRY_RUN:-0}
 AUTO_LOG=${AUTO_LOG:-"$SCRIPT_DIR/guet_drcom.log"}
+MAX_LOG_BYTES=524288
 CHECK_LOCK_DIR="${TMPDIR:-/tmp}/guet_drcom_check_${UID}.lock"
 
 CARRIER_NAMES=("校园网" "中国移动" "中国联通" "中国电信" "中国广电")
@@ -393,29 +395,58 @@ login_command() {
 
     command -v curl >/dev/null 2>&1 || fail "找不到 curl 命令"
     send_logout '[1/2]'
-    [[ $LOGOUT_DELAY == 0 ]] || sleep "$LOGOUT_DELAY"
+    if [[ $LOGOUT_DELAY -gt 0 && ( $LOGOUT_SUCCEEDED == 1 || $FORCE_LOGOUT_DELAY == 1 ) ]]; then
+        sleep "$LOGOUT_DELAY"
+    fi
     send_login
 }
 
 release_check_lock() {
-    rmdir "$CHECK_LOCK_DIR" 2>/dev/null || true
+    [[ -n ${CHECK_LOCK_DIR:-} ]] && rm -rf -- "$CHECK_LOCK_DIR" 2>/dev/null || true
 }
 
 acquire_check_lock() {
+    local lock_pid=''
     if mkdir "$CHECK_LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" >"$CHECK_LOCK_DIR/pid" 2>/dev/null || true
         trap release_check_lock EXIT
         trap 'release_check_lock; exit 130' HUP INT TERM
         return 0
+    fi
+
+    # 检查是否为异常退出遗留的僵死锁
+    if [[ -f "$CHECK_LOCK_DIR/pid" ]]; then
+        lock_pid=$(cat "$CHECK_LOCK_DIR/pid" 2>/dev/null || true)
+    fi
+    if [[ -n $lock_pid && $lock_pid =~ ^[0-9]+$ ]] && ! kill -0 "$lock_pid" 2>/dev/null; then
+        rm -rf -- "$CHECK_LOCK_DIR" 2>/dev/null || true
+        if mkdir "$CHECK_LOCK_DIR" 2>/dev/null; then
+            printf '%s\n' "$$" >"$CHECK_LOCK_DIR/pid" 2>/dev/null || true
+            trap release_check_lock EXIT
+            trap 'release_check_lock; exit 130' HUP INT TERM
+            return 0
+        fi
     fi
 
     printf '[%s] 上一次 check 仍在运行，跳过本次。\n' "$(date '+%Y-%m-%d %H:%M:%S')"
     return 1
 }
 
+rotate_log_if_needed() {
+    local size=0 tmp_log
+    [[ -f $AUTO_LOG ]] || return 0
+    size=$(wc -c <"$AUTO_LOG" 2>/dev/null || printf '0')
+    if [[ $size =~ ^[0-9]+$ ]] && ((size > MAX_LOG_BYTES)); then
+        tmp_log="${AUTO_LOG}.tmp.$$"
+        tail -n 1000 "$AUTO_LOG" >"$tmp_log" 2>/dev/null && mv -f -- "$tmp_log" "$AUTO_LOG" 2>/dev/null || rm -f -- "$tmp_log"
+    fi
+}
+
 check_command() {
     local page
 
     acquire_check_lock || return 0
+    rotate_log_if_needed
 
     command -v curl >/dev/null 2>&1 || fail "找不到 curl 命令"
     command -v iconv >/dev/null 2>&1 || fail "找不到 iconv 命令"

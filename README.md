@@ -7,6 +7,7 @@
 - **`guet_drcom.sh`** — macOS / Linux（Bash），使用 crontab 保活。
 - **`guet_drcom.ps1`** — Windows（PowerShell），支持开机登录后无窗自启动，通过计划任务自动重连。
 - **`guet_drcom.bat`** — Windows 启动器，双击即可使用菜单。
+- **`gui/GuetDrcomGui.cs` + `build_gui.bat`** — Windows 轻量原生 WPF 图形界面（零外部依赖，系统自带 `csc.exe` 一键编译，产物约 60 KB）。
 
 macOS/Linux 与 Windows 版本采用相同的 Dr.COM 认证流程，按平台选择即可。
 
@@ -69,9 +70,15 @@ macOS/Linux 与 Windows 版本采用相同的 Dr.COM 认证流程，按平台选
 
 ### Windows
 
-**方式一（推荐）**：双击 `guet_drcom.bat`，按菜单数字选择。
+**方式一（图形界面，推荐）**：双击 `build_gui.bat` 自动调用系统自带的 `.NET Framework` 编译器生成 `guet_drcom_gui.exe`（约 60 KB，零外部依赖），然后双击 `guet_drcom_gui.exe` 使用：
 
-**方式二**：在脚本目录打开 PowerShell：
+- 现代圆角卡片 UI，实时显示在线状态、当前网卡、IPv4/IPv6 与 MAC；
+- 支持学号/密码（可切换显隐）、五大运营商一键切换，**与 `guet_drcom.ps1` 共享同一份 DPAPI 加密配置（`guet_drcom.config.json`）**；
+- 支持最小化到系统托盘、一键开启/关闭计划任务自动重连、可折叠实时运行日志。
+
+**方式二（交互菜单）**：双击 `guet_drcom.bat`，按菜单数字选择。
+
+**方式三（命令行）**：在脚本目录打开 PowerShell：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\guet_drcom.ps1 init

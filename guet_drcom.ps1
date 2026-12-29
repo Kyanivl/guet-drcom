@@ -65,8 +65,10 @@ $StatusUrl   = if ($env:STATUS_URL)   { $env:STATUS_URL }   else { "http://$Serv
 $LogoutUrl   = if ($env:LOGOUT_URL)   { $env:LOGOUT_URL }   else { "http://${ServerIP}:801/eportal/portal/logout" }
 $LoginUrl    = if ($env:LOGIN_URL)    { $env:LOGIN_URL }    else { "http://$ServerIP/drcom/login" }
 $LogoutDelay = if ($env:LOGOUT_DELAY) { [int]$env:LOGOUT_DELAY } else { 16 }
+$ForceLogoutDelay = if ($env:FORCE_LOGOUT_DELAY) { $env:FORCE_LOGOUT_DELAY } else { '0' }
 $DryRun      = if ($env:DRY_RUN)      { $env:DRY_RUN }      else { '0' }
 $AutoLog     = if ($env:AUTO_LOG)     { $env:AUTO_LOG }     else { Join-Path $ScriptDir 'guet_drcom.log' }
+$MaxLogBytes = 524288  # 512 KB
 
 $TaskName = 'GUET_DrCOM_AutoReconnect'
 $LogonTaskName = "${TaskName}_Logon"
@@ -467,6 +469,51 @@ function ConvertTo-Query {
     }) -join '&'
 }
 
+function Decode-DrcomBytes {
+    param([byte[]]$Bytes)
+    if ($null -eq $Bytes -or $Bytes.Length -eq 0) { return '' }
+    try {
+        $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+        return $strictUtf8.GetString($Bytes)
+    } catch {
+        try {
+            [System.Text.Encoding]::RegisterProvider([System.Text.CodePagesEncodingProvider]::Instance)
+        } catch { }
+        try {
+            return [System.Text.Encoding]::GetEncoding(936).GetString($Bytes)
+        } catch {
+            return [System.Text.Encoding]::UTF8.GetString($Bytes)
+        }
+    }
+}
+
+function Get-DrcomErrorDetail {
+    param([string]$Response)
+    if ([string]::IsNullOrWhiteSpace($Response)) { return '' }
+    $parts = @()
+    if ($Response -match '"ret_code"\s*:\s*([^,\}\s]+)') {
+        $parts += "ret_code=$($Matches[1].Trim('"'))"
+    }
+    if ($Response -match '"msg"\s*:\s*"([^"]+)"' -and -not [string]::IsNullOrWhiteSpace($Matches[1])) {
+        $parts += $Matches[1]
+    } elseif ($Response -match '"msga"\s*:\s*"([^"]+)"' -and -not [string]::IsNullOrWhiteSpace($Matches[1])) {
+        $parts += $Matches[1]
+    }
+    return ($parts -join '，')
+}
+
+function Limit-LogFile {
+    param([string]$Path)
+    if ([string]::IsNullOrEmpty($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    try {
+        $info = Get-Item -LiteralPath $Path -ErrorAction Stop
+        if ($info.Length -gt $MaxLogBytes) {
+            $tail = Get-Content -LiteralPath $Path -Tail 1000 -ErrorAction Stop
+            [System.IO.File]::WriteAllLines($Path, [string[]]$tail, (New-Object System.Text.UTF8Encoding($false)))
+        }
+    } catch { }
+}
+
 function Invoke-DrcomRequest {
     param([string]$BaseUrl, [object[]]$Pairs)
     $url = '{0}?{1}' -f $BaseUrl, (ConvertTo-Query $Pairs)
@@ -482,7 +529,7 @@ function Invoke-DrcomRequest {
         [void]$client.DefaultRequestHeaders.TryAddWithoutValidation('Accept', '*/*')
         $client.DefaultRequestHeaders.Referrer = [Uri]("http://$ServerIP/")
         $bytes = $client.GetByteArrayAsync($url).GetAwaiter().GetResult()
-        return [System.Text.Encoding]::UTF8.GetString($bytes)
+        return (Decode-DrcomBytes $bytes)
     } catch {
         Fail "请求失败：$($_.Exception.Message)"
     } finally {
@@ -553,7 +600,14 @@ function Send-Login {
 
     $compact = $response -replace '\s', ''
     # 要求 1 后非数字，避免 "result":10 / 12 等误判为成功
-    if ($compact -notmatch '"result":1([^0-9]|$)') { Fail '登录失败，服务器未返回 result=1' }
+    if ($compact -notmatch '"result":1([^0-9]|$)') {
+        $detail = Get-DrcomErrorDetail $response
+        if ($detail) {
+            Fail "登录失败（$detail）"
+        } else {
+            Fail '登录失败，服务器未返回 result=1'
+        }
+    }
     Write-Success '登录成功'
 }
 
@@ -588,7 +642,9 @@ function Invoke-Login {
     }
 
     Send-Logout '[1/2]'
-    if ($LogoutDelay -ne 0) { Start-Sleep -Seconds $LogoutDelay }
+    if ($LogoutDelay -gt 0 -and ($script:LogoutSucceeded -or $ForceLogoutDelay -eq '1')) {
+        Start-Sleep -Seconds $LogoutDelay
+    }
     Send-Login
 }
 
@@ -675,6 +731,7 @@ function Invoke-Check {
         }
         # 必须先持有互斥锁，再打开共享日志。Windows PowerShell 的追加重定向会独占写入。
         if ($LogFile) {
+            Limit-LogFile $LogFile
             Invoke-CampusCheck $triggerReason $triggerDetail *>> $LogFile
         } else {
             Invoke-CampusCheck $triggerReason $triggerDetail

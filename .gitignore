@@ -5,6 +5,7 @@ guet_drcom.log
 guet_drcom_hidden.vbs
 guet_drcom_hidden_*.exe
 guet_drcom_hidden_*.exe.tmp.*
+guet_drcom_gui.exe
 
 # 系统文件
 .DS_Store
