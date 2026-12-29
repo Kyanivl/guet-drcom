@@ -1,0 +1,132 @@
+using System;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using Forms = System.Windows.Forms;
+using DrawingColor = System.Drawing.Color;
+using DrawingPen = System.Drawing.Pen;
+
+[assembly: AssemblyTitle("GUET Dr.COM 校园网认证")]
+[assembly: AssemblyDescription("桂林电子科技大学（GUET）校园网轻量原生 Windows 11 客户端")]
+[assembly: AssemblyProduct("GUET Dr.COM")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
+
+namespace GuetDrcomGui
+{
+    internal static class NativeMethods
+    {
+        public static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
+        public static readonly int WM_SHOWME = RegisterWindowMessage("GUET_DRCOM_GUI_SHOW_WINDOW");
+        public static readonly int WM_TASKBARCREATED = RegisterWindowMessage("TaskbarCreated");
+
+        public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWCP_ROUND = 2;
+        public const int DWMWA_BORDER_COLOR = 34;
+
+        public const uint NIM_ADD = 0x00000000;
+        public const uint NIM_DELETE = 0x00000002;
+        public const uint NIF_MESSAGE = 0x00000001;
+        public const uint NIF_ICON = 0x00000002;
+        public const uint NIF_TIP = 0x00000004;
+
+        public const int WM_TRAYICON = 0x8000 + 1;
+        public const int WM_LBUTTONUP = 0x0202;
+        public const int WM_LBUTTONDBLCLK = 0x0203;
+        public const int WM_RBUTTONUP = 0x0205;
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern int RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool Shell_NotifyIcon(uint dwMessage, ref NOTIFYICONDATA lpData);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct NOTIFYICONDATA
+        {
+            public uint cbSize;
+            public IntPtr hWnd;
+            public uint uID;
+            public uint uFlags;
+            public uint uCallbackMessage;
+            public IntPtr hIcon;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string szTip;
+            public uint dwState;
+            public uint dwStateMask;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+            public string szInfo;
+            public uint uTimeoutOrVersion;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+            public string szInfoTitle;
+            public uint dwInfoFlags;
+            public Guid guidItem;
+            public IntPtr hBalloonIcon;
+        }
+
+        public static void ApplyWin11DarkChrome(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            int dark = 1;
+            try { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)); } catch { }
+            int round = DWMWCP_ROUND;
+            try { DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int)); } catch { }
+            int borderColor = 0x002A2626; // BGR for #26262A
+            try { DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int)); } catch { }
+        }
+
+        public static bool IsWindowRectVisible(double left, double top, double width, double height)
+        {
+            if (double.IsNaN(left) || double.IsNaN(top) || double.IsInfinity(left) || double.IsInfinity(top))
+                return false;
+            int cx = (int)(left + Math.Max(width, 200) / 2.0);
+            int cy = (int)(top + Math.Max(height, 100) / 2.0);
+            var pt = new System.Drawing.Point(cx, cy);
+            foreach (var screen in Forms.Screen.AllScreens)
+            {
+                if (screen.WorkingArea.Contains(pt)) return true;
+            }
+            return false;
+        }
+    }
+
+    internal sealed class DarkMenuRenderer : Forms.ToolStripProfessionalRenderer
+    {
+        public DarkMenuRenderer() : base(new DarkColorTable()) { }
+
+        protected override void OnRenderItemText(Forms.ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Selected ? DrawingColor.FromArgb(244, 244, 245) : DrawingColor.FromArgb(161, 161, 170);
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderSeparator(Forms.ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.ContentRectangle.Top + e.Item.ContentRectangle.Height / 2;
+            using (var pen = new DrawingPen(DrawingColor.FromArgb(39, 39, 42)))
+            {
+                e.Graphics.DrawLine(pen, 8, y, e.Item.Width - 8, y);
+            }
+        }
+
+        private sealed class DarkColorTable : Forms.ProfessionalColorTable
+        {
+            public override DrawingColor ToolStripDropDownBackground { get { return DrawingColor.FromArgb(20, 20, 22); } }
+            public override DrawingColor ImageMarginGradientBegin { get { return DrawingColor.FromArgb(20, 20, 22); } }
+            public override DrawingColor ImageMarginGradientMiddle { get { return DrawingColor.FromArgb(20, 20, 22); } }
+            public override DrawingColor ImageMarginGradientEnd { get { return DrawingColor.FromArgb(20, 20, 22); } }
+            public override DrawingColor MenuBorder { get { return DrawingColor.FromArgb(46, 46, 51); } }
+            public override DrawingColor MenuItemBorder { get { return DrawingColor.FromArgb(63, 63, 70); } }
+            public override DrawingColor MenuItemSelected { get { return DrawingColor.FromArgb(39, 39, 42); } }
+        }
+    }
+}

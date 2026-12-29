@@ -3,13 +3,14 @@ setlocal EnableExtensions
 
 rem ==========================================================================
 rem  GUET Dr.COM GUI Builder (Zero External Dependencies)
-rem  Uses Windows built-in .NET Framework 4.x csc.exe to compile a lightweight
-rem  native WPF executable (~40-60 KB).
+rem  Uses Windows built-in .NET Framework 4.x csc.exe to compile modular C#
+rem  sources with Win11 PerMonitorV2 manifest and multi-size app.ico.
 rem ==========================================================================
 
 set "SCRIPT_DIR=%~dp0"
-set "SRC=%SCRIPT_DIR%gui\GuetDrcomGui.cs"
-set "ICO=%SCRIPT_DIR%gui\app.ico"
+set "GUI_DIR=%SCRIPT_DIR%gui"
+set "ICO=%GUI_DIR%\app.ico"
+set "MANIFEST=%GUI_DIR%\app.manifest"
 set "OUT=%SCRIPT_DIR%guet_drcom_gui.exe"
 
 set "FW_DIR=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
@@ -20,16 +21,19 @@ if not exist "%FW_DIR%\csc.exe" (
     exit /b 1
 )
 
-if not exist "%SRC%" (
-    echo [ERROR] Source file not found: "%SRC%"
+if not exist "%GUI_DIR%\MainWindow.cs" (
+    echo [ERROR] GUI source files were not found under "%GUI_DIR%".
     exit /b 1
 )
 
 set "ICON_ARG="
 if exist "%ICO%" set "ICON_ARG=/win32icon:%ICO%"
 
-echo Building lightweight native WPF GUI...
-"%FW_DIR%\csc.exe" /nologo /target:winexe /optimize+ /utf8output %ICON_ARG% ^
+set "MANIFEST_ARG="
+if exist "%MANIFEST%" set "MANIFEST_ARG=/win32manifest:%MANIFEST%"
+
+echo Building lightweight native Windows 11 WPF GUI...
+"%FW_DIR%\csc.exe" /nologo /target:winexe /optimize+ /utf8output %ICON_ARG% %MANIFEST_ARG% ^
     /out:"%OUT%" ^
     /r:"%FW_DIR%\WPF\PresentationCore.dll" ^
     /r:"%FW_DIR%\WPF\PresentationFramework.dll" ^
@@ -40,7 +44,10 @@ echo Building lightweight native WPF GUI...
     /r:"%FW_DIR%\System.Web.Extensions.dll" ^
     /r:"%FW_DIR%\System.Drawing.dll" ^
     /r:"%FW_DIR%\System.Windows.Forms.dll" ^
-    "%SRC%"
+    "%GUI_DIR%\NativeInterop.cs" ^
+    "%GUI_DIR%\DrcomCore.cs" ^
+    "%GUI_DIR%\HeadlessChecker.cs" ^
+    "%GUI_DIR%\MainWindow.cs"
 
 if errorlevel 1 (
     echo.

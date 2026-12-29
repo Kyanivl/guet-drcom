@@ -1,15 +1,28 @@
-# GUET Dr.COM 校园网认证工具
+# GUET Dr.COM 校园网认证工具（含轻量原生 Windows 11 GUI）
 
-桂林电子科技大学（GUET）校园网 Dr.COM 认证辅助脚本，支持自动登录、掉线检测与自动重连。
+桂林电子科技大学（GUET）校园网 Dr.COM 认证工具，支持自动登录、注销、掉线检测与自动重连。本仓库 Fork 自 [`bbbstyyy/guet-drcom`](https://github.com/bbbstyyy/guet-drcom)，在保持原版极简脚本与配置 100% 兼容的基础上，新增了**零外部依赖的轻量原生 Windows 11 深色图形客户端（约 100 KB）**并优化了多处认证与保活细节。
 
-**`main` 是默认分支**：适合脚本运行在电脑上，并由这台电脑自身作为校园网认证终端的场景。
+**`main` 是默认分支**：适合运行在电脑上，并由这台电脑自身作为校园网认证终端的场景。
 
-- **`guet_drcom.sh`** — macOS / Linux（Bash），使用 crontab 保活。
+- **`gui/` + `build_gui.bat`** — **Windows 11 轻量原生 WPF 客户端**（极简纯黑风格，系统自带 `.NET Framework 4.x` 的 `csc.exe` 一键编译，单文件产物约 100 KB，零运行时依赖，内置无窗 `--check` 保活引擎）。
 - **`guet_drcom.ps1`** — Windows（PowerShell），支持开机登录后无窗自启动，通过计划任务自动重连。
-- **`guet_drcom.bat`** — Windows 启动器，双击即可使用菜单。
-- **`gui/GuetDrcomGui.cs` + `build_gui.bat`** — Windows 轻量原生 WPF 图形界面（零外部依赖，系统自带 `csc.exe` 一键编译，产物约 60 KB）。
+- **`guet_drcom.bat`** — Windows 命令行菜单启动器。
+- **`guet_drcom.sh`** — macOS / Linux（Bash），使用 crontab 保活。
 
 macOS/Linux 与 Windows 版本采用相同的 Dr.COM 认证流程，按平台选择即可。
+
+## 本 Fork 主要改进
+
+1. **轻量原生 Windows 11 桌面客户端（`gui/`）**
+   - **原生体验**：内嵌 `PerMonitorV2` 高 DPI 清单与多尺寸 `app.ico`，支持原生 `WindowChrome` 标题栏（右键系统菜单、原生拖动与 DWM 最小化/还原动画）、窗口位置记忆与多屏越界保护。
+   - **高效交互**：极简纯黑深色界面，支持快捷键（`Enter` 登录、`F5` 刷新检测、`Esc` 最小化）、Wi-Fi/网卡切换热感知自动刷新、单实例唤醒、系统托盘单击切换显示/隐藏（含托盘不可用防幽灵保护）与可折叠实时日志终端。
+   - **无窗静默保活**：内置 `--check` 模式，直接由 Windows 计划任务调度，无需每次动态编译临时启动器，且与界面手动登录共享进程互斥锁避免冲突。
+   - **配置 100% 互通**：直接复用同一份 Windows DPAPI 加密配置（`guet_drcom.config.json`），CLI 与 GUI 无缝切换。
+2. **脚本与协议健壮性优化**
+   - **智能注销等待**：仅在旧会话确实注销成功（`result=1`）时等待 `LOGOUT_DELAY`（支持 `FORCE_LOGOUT_DELAY=1` 强制等待），离线直连不再白等 16 秒。
+   - **登录超时放宽与二次在线核验**：登录超时放宽至 18 秒，适配运营商 RADIUS 认证较慢的场景；登录后自动向门户核验“注销页”状态，并智能识别 `clientip online` 与解析 GBK/UTF-8 错误信息。
+   - **虚拟网卡过滤**：自动优先跳过 TUN / VPN 虚拟网卡，避免开启代理 TUN 模式时误采虚拟网卡。
+   - **日志轮转与僵死锁清理**：为后台保活日志增加 512 KB 自动轮转；修复 Bash 版异常终止后锁目录可能残留的问题。
 
 ## 选择分支
 
@@ -70,11 +83,11 @@ macOS/Linux 与 Windows 版本采用相同的 Dr.COM 认证流程，按平台选
 
 ### Windows
 
-**方式一（图形界面，推荐）**：双击 `build_gui.bat` 自动调用系统自带的 `.NET Framework` 编译器生成 `guet_drcom_gui.exe`（约 60 KB，零外部依赖），然后双击 `guet_drcom_gui.exe` 使用：
+**方式一（原生图形界面，推荐）**：双击 `build_gui.bat` 自动调用系统自带的 `.NET Framework` 编译器生成 `guet_drcom_gui.exe`（约 100 KB，零外部依赖），然后双击 `guet_drcom_gui.exe` 使用：
 
-- 现代圆角卡片 UI，实时显示在线状态、当前网卡、IPv4/IPv6 与 MAC；
-- 支持学号/密码（可切换显隐）、五大运营商一键切换，**与 `guet_drcom.ps1` 共享同一份 DPAPI 加密配置（`guet_drcom.config.json`）**；
-- 支持最小化到系统托盘、一键开启/关闭计划任务自动重连、可折叠实时运行日志。
+- **模块结构**：`gui/MainWindow.cs`（界面与交互）、`gui/DrcomCore.cs`（协议与 DPAPI 配置）、`gui/HeadlessChecker.cs`（无窗保活与计划任务）、`gui/NativeInterop.cs`（Win32 DWM/托盘互操作）、`gui/app.manifest`（Win11 高 DPI 清单）与 `gui/app.ico`；
+- **开箱即用**：自动探测物理网卡、IPv4/IPv6 与 MAC（绕过系统代理直连门户），支持五大运营商一键切换、密码显隐、开机自启与掉线重连滑动开关、关闭时隐藏到托盘选项；
+- **安全软件提示**：由于本地编译的 `.exe` 未附带商业代码签名，若卡巴斯基/火绒等安全软件将其归入受限组导致托盘图标注册失败（错误码 5），请在安全软件的「应用程序控制 / 信任区」中将 `guet_drcom_gui.exe` 设为**受信任**。
 
 **方式二（交互菜单）**：双击 `guet_drcom.bat`，按菜单数字选择。
 
