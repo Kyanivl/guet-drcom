@@ -165,6 +165,10 @@ namespace GuetDrcomGui
         private readonly DrcomClient _client = new DrcomClient();
 
         private bool _isBusy;
+        private bool _isLoggingIn;
+        private CancellationTokenSource _loginCts;
+        private readonly Queue<string> _logLines = new Queue<string>();
+        private const int MaxUiLogLines = 300;
         private bool _isAutoEnabled;
         private bool _minimizeToTray = true;
         private bool _isDarkTheme = true;
@@ -569,10 +573,12 @@ namespace GuetDrcomGui
             chipsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var chipsRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _chipIface = CreateNetChip("网卡", out _chipIfaceText);
-            _chipIp = CreateNetChip("IPv4", out _chipIpText);
-            _chipMac = CreateNetChip("MAC", out _chipMacText);
+            _chipIface = CreateNetChip("网卡", out _chipIfaceText, false);
+            _chipIp = CreateNetChip("IPv4", out _chipIpText, true);
+            _chipMac = CreateNetChip("MAC", out _chipMacText, true);
             _chipIface.MaxWidth = 122;
+            _chipIp.MouseLeftButtonUp += (s, e) => CopyChipValue("IPv4", _network.ClientIp);
+            _chipMac.MouseLeftButtonUp += (s, e) => CopyChipValue("MAC", _network.ClientMac);
             chipsRow.Children.Add(_chipIface);
             chipsRow.Children.Add(_chipIp);
             chipsRow.Children.Add(_chipMac);
@@ -756,7 +762,15 @@ namespace GuetDrcomGui
 
             _loginBtn = CreatePrimaryButton("连接校园网", 36);
             _loginBtn.ToolTip = "注销旧会话并认证（快捷键 Enter）";
-            _loginBtn.Click += async (s, e) => await RunLoginAsync();
+            _loginBtn.Click += async (s, e) =>
+            {
+                if (_isLoggingIn)
+                {
+                    CancelActiveLogin();
+                    return;
+                }
+                await RunLoginAsync();
+            };
             Grid.SetColumn(_loginBtn, 0);
             actionGrid.Children.Add(_loginBtn);
 
@@ -878,7 +892,7 @@ namespace GuetDrcomGui
             _openLogBtn.Margin = new Thickness(0, 0, 6, 0);
             _openLogBtn.Click += (s, e) => OpenLogFile();
             _clearLogBtn = CreateGhostLinkButton("清空", _theme.TextMuted, _theme.GhostHoverBg);
-            _clearLogBtn.Click += (s, e) => _logBox.Clear();
+            _clearLogBtn.Click += (s, e) => { _logLines.Clear(); _logBox.Clear(); };
             logActions.Children.Add(_openLogBtn);
             logActions.Children.Add(_clearLogBtn);
             Grid.SetColumn(logActions, 1);
@@ -1043,6 +1057,12 @@ namespace GuetDrcomGui
             _logPanel.Background = BrushFromHex(_theme.LogBg);
             _logPanel.BorderBrush = BrushFromHex(_theme.LogBorder);
             _logBox.Foreground = BrushFromHex(_theme.LogFg);
+            _logBox.Resources[typeof(ScrollBar)] = CreateThinScrollBarStyle(isDark);
+
+            if (_trayMenu != null)
+            {
+                _trayMenu.Renderer = new ThemedMenuRenderer(isDark);
+            }
 
             if (persist)
             {
@@ -1086,7 +1106,7 @@ namespace GuetDrcomGui
             {
                 _trayMenu = new Forms.ContextMenuStrip
                 {
-                    Renderer = new DarkMenuRenderer(),
+                    Renderer = new ThemedMenuRenderer(_isDarkTheme),
                     ShowImageMargin = false
                 };
                 _trayMenu.Items.Add("显示 / 隐藏窗口", null, (s, e) => Dispatcher.Invoke(ToggleWindowVisibility));
@@ -1194,6 +1214,7 @@ namespace GuetDrcomGui
 
         private void CleanupResources()
         {
+            CancelActiveLogin();
             NetworkChange.NetworkAddressChanged -= OnSystemNetworkChanged;
             if (_saveFeedbackTimer != null) _saveFeedbackTimer.Stop();
             if (_netChangeDebounceTimer != null) _netChangeDebounceTimer.Stop();
@@ -1314,8 +1335,8 @@ namespace GuetDrcomGui
             _chipMacText.Text = macPart;
 
             _chipIface.ToolTip = "网卡：" + iface + "\n" + ipv6Tip;
-            _chipIp.ToolTip = "IPv4：" + ipPart + "\n" + ipv6Tip;
-            _chipMac.ToolTip = "MAC：" + macPart + "\n" + ipv6Tip;
+            _chipIp.ToolTip = "IPv4：" + ipPart + "（点击复制）\n" + ipv6Tip;
+            _chipMac.ToolTip = "MAC：" + macPart + "（点击复制）\n" + ipv6Tip;
 
             if (logIt)
             {
@@ -1358,6 +1379,26 @@ namespace GuetDrcomGui
             }
         }
 
+        private void CopyChipValue(string label, string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+            try
+            {
+                Clipboard.SetText(value);
+                AppendLog("已复制 " + label + "：" + value);
+                _statusSubText.Text = "已复制 " + label + "：" + value;
+            }
+            catch { }
+        }
+
+        private void CancelActiveLogin()
+        {
+            if (_loginCts != null)
+            {
+                try { _loginCts.Cancel(); } catch { }
+            }
+        }
+
         private async Task RunLoginAsync()
         {
             if (_isBusy) return;
@@ -1379,7 +1420,11 @@ namespace GuetDrcomGui
             string password = _isPasswordVisible ? (_passwordPlainBox.Text ?? "") : (_passwordBox.Password ?? "");
             string account = studentId + ConfigStore.CarrierSuffixes[_selectedCarrierIndex];
 
-            SetBusy(true);
+            _isLoggingIn = true;
+            _loginCts = new CancellationTokenSource();
+            var ct = _loginCts.Token;
+
+            SetBusy(true, true);
             Mutex opMutex = null;
             bool opLockAcquired = false;
             try
@@ -1393,15 +1438,19 @@ namespace GuetDrcomGui
                 catch { }
 
                 SetStatus("#A1A1AA", "认证中", "步骤 1/2：正在清理旧会话…");
-                _loginBtn.Content = "清理旧会话…";
+                _loginBtn.Content = "取消（清理旧会话…）";
                 AppendLog("[1/2] 正在注销旧会话…");
 
                 bool logoutOk = false;
                 try
                 {
-                    var logoutRes = await _client.LogoutAsync(_network, CancellationToken.None);
+                    var logoutRes = await _client.LogoutAsync(_network, ct);
                     logoutOk = logoutRes.Item1;
                     AppendLog("  注销响应：" + TrimLog(logoutRes.Item2));
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -1413,9 +1462,10 @@ namespace GuetDrcomGui
                     AppendLog("  旧会话已注销，等待 " + _client.LogoutDelay + " 秒让门户释放会话…");
                     for (int sec = _client.LogoutDelay; sec > 0; sec--)
                     {
-                        SetStatus("#A1A1AA", "等待释放", "等待门户释放旧会话（" + sec + "s），避免风控拦截");
-                        _loginBtn.Content = "等待释放 " + sec + "s…";
-                        await Task.Delay(1000);
+                        ct.ThrowIfCancellationRequested();
+                        SetStatus("#A1A1AA", "等待释放", "等待门户释放旧会话（" + sec + "s），点击按钮可取消");
+                        _loginBtn.Content = "取消 (" + sec + "s)";
+                        await Task.Delay(1000, ct);
                     }
                 }
                 else if (!logoutOk)
@@ -1423,16 +1473,23 @@ namespace GuetDrcomGui
                     AppendLog("  当前无活跃旧会话，跳过等待直接登录。");
                 }
 
+                ct.ThrowIfCancellationRequested();
                 SetStatus("#A1A1AA", "认证中", "步骤 2/2：正在认证账号 " + account);
-                _loginBtn.Content = "正在认证…";
+                _loginBtn.Content = "取消（认证中…）";
                 AppendLog("[2/2] 正在提交登录认证（" + account + "）…");
 
                 Tuple<bool, string, string> loginRes = null;
                 Exception loginEx = null;
                 try
                 {
-                    loginRes = await _client.LoginAsync(account, password, _network, CancellationToken.None);
+                    loginRes = await _client.LoginAsync(account, password, _network, ct);
                     AppendLog("  登录响应：" + TrimLog(loginRes.Item2));
+                }
+                catch (OperationCanceledException)
+                {
+                    if (ct.IsCancellationRequested) throw;
+                    loginEx = new TimeoutException("登录请求超时");
+                    AppendLog("  登录请求超时，正在核验是否已实际放行…");
                 }
                 catch (Exception ex)
                 {
@@ -1448,12 +1505,16 @@ namespace GuetDrcomGui
                 {
                     SetStatus("#A1A1AA", "核验中", "正在向门户确认会话状态…");
                     _loginBtn.Content = "核验状态…";
-                    await Task.Delay(1200);
+                    await Task.Delay(1200, ct);
 
                     bool verified = false;
                     try
                     {
-                        verified = await _client.CheckOnlineAsync(CancellationToken.None);
+                        verified = await _client.CheckOnlineAsync(ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (ct.IsCancellationRequested) throw;
                     }
                     catch (Exception ex)
                     {
@@ -1490,6 +1551,11 @@ namespace GuetDrcomGui
                     AppendLog("✗ 登录失败：" + reason);
                 }
             }
+            catch (OperationCanceledException)
+            {
+                SetStatus("#F59E0B", "已取消", "已手动取消本次连接操作");
+                AppendLog("! 已取消本次连接操作。");
+            }
             catch (Exception ex)
             {
                 SetStatus("#F43F5E", "异常", ex.Message);
@@ -1502,6 +1568,12 @@ namespace GuetDrcomGui
                     if (opLockAcquired) { try { opMutex.ReleaseMutex(); } catch { } }
                     opMutex.Dispose();
                 }
+                if (_loginCts != null)
+                {
+                    _loginCts.Dispose();
+                    _loginCts = null;
+                }
+                _isLoggingIn = false;
                 _loginBtn.Content = "连接校园网";
                 SetBusy(false);
             }
@@ -1751,10 +1823,10 @@ namespace GuetDrcomGui
             _statusSubText.Text = subText;
         }
 
-        private void SetBusy(bool busy)
+        private void SetBusy(bool busy, bool keepLoginBtnEnabled = false)
         {
             _isBusy = busy;
-            _loginBtn.IsEnabled = !busy;
+            _loginBtn.IsEnabled = !busy || keepLoginBtnEnabled;
             _logoutBtn.IsEnabled = !busy;
             _checkBtn.IsEnabled = !busy;
             _refreshNetBtn.IsEnabled = !busy;
@@ -1765,7 +1837,12 @@ namespace GuetDrcomGui
         private void AppendLog(string message)
         {
             string line = string.Format("[{0:HH:mm:ss}] {1}", DateTime.Now, message);
-            _logBox.AppendText(line + Environment.NewLine);
+            _logLines.Enqueue(line);
+            while (_logLines.Count > MaxUiLogLines)
+            {
+                _logLines.Dequeue();
+            }
+            _logBox.Text = string.Join(Environment.NewLine, _logLines);
             _logBox.ScrollToEnd();
         }
 
@@ -1778,7 +1855,7 @@ namespace GuetDrcomGui
 
         // ---------------- UI 控件工厂 ----------------
 
-        private static Border CreateNetChip(string defaultText, out TextBlock label)
+        private static Border CreateNetChip(string defaultText, out TextBlock label, bool clickable)
         {
             label = new TextBlock
             {
@@ -1796,8 +1873,48 @@ namespace GuetDrcomGui
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(7, 2.5, 7, 2.5),
                 Margin = new Thickness(0, 0, 6, 0),
+                Cursor = clickable ? Cursors.Hand : Cursors.Arrow,
                 Child = label
             };
+        }
+
+        private static Style CreateThinScrollBarStyle(bool isDark)
+        {
+            string thumbColor = isDark ? "#323238" : "#C4C4CC";
+            string hoverColor = isDark ? "#4A4A52" : "#9F9FA8";
+            string xaml = string.Format(@"
+<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+       TargetType='ScrollBar'>
+  <Setter Property='Width' Value='6'/>
+  <Setter Property='MinWidth' Value='6'/>
+  <Setter Property='Background' Value='Transparent'/>
+  <Setter Property='Template'>
+    <Setter.Value>
+      <ControlTemplate TargetType='ScrollBar'>
+        <Grid Background='Transparent'>
+          <Track x:Name='PART_Track' IsDirectionReversed='True'>
+            <Track.Thumb>
+              <Thumb>
+                <Thumb.Template>
+                  <ControlTemplate TargetType='Thumb'>
+                    <Border x:Name='tb' CornerRadius='3' Margin='1,2,1,2' Background='{0}'/>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property='IsMouseOver' Value='True'>
+                        <Setter TargetName='tb' Property='Background' Value='{1}'/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </Thumb.Template>
+              </Thumb>
+            </Track.Thumb>
+          </Track>
+        </Grid>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>", thumbColor, hoverColor);
+            return (Style)System.Windows.Markup.XamlReader.Parse(xaml);
         }
 
         private static Border CreateInputFrame(Thickness margin)

@@ -99,34 +99,50 @@ namespace GuetDrcomGui
         }
     }
 
-    internal sealed class DarkMenuRenderer : Forms.ToolStripProfessionalRenderer
+    internal sealed class ThemedMenuRenderer : Forms.ToolStripProfessionalRenderer
     {
-        public DarkMenuRenderer() : base(new DarkColorTable()) { }
+        private readonly bool _isDark;
+
+        public ThemedMenuRenderer(bool isDark) : base(new ThemedColorTable(isDark))
+        {
+            _isDark = isDark;
+        }
 
         protected override void OnRenderItemText(Forms.ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = e.Item.Selected ? DrawingColor.FromArgb(244, 244, 245) : DrawingColor.FromArgb(161, 161, 170);
+            if (_isDark)
+            {
+                e.TextColor = e.Item.Selected ? DrawingColor.FromArgb(244, 244, 245) : DrawingColor.FromArgb(161, 161, 170);
+            }
+            else
+            {
+                e.TextColor = e.Item.Selected ? DrawingColor.FromArgb(24, 24, 27) : DrawingColor.FromArgb(82, 82, 91);
+            }
             base.OnRenderItemText(e);
         }
 
         protected override void OnRenderSeparator(Forms.ToolStripSeparatorRenderEventArgs e)
         {
             int y = e.Item.ContentRectangle.Top + e.Item.ContentRectangle.Height / 2;
-            using (var pen = new DrawingPen(DrawingColor.FromArgb(39, 39, 42)))
+            var sepColor = _isDark ? DrawingColor.FromArgb(39, 39, 42) : DrawingColor.FromArgb(228, 228, 231);
+            using (var pen = new DrawingPen(sepColor))
             {
                 e.Graphics.DrawLine(pen, 8, y, e.Item.Width - 8, y);
             }
         }
 
-        private sealed class DarkColorTable : Forms.ProfessionalColorTable
+        private sealed class ThemedColorTable : Forms.ProfessionalColorTable
         {
-            public override DrawingColor ToolStripDropDownBackground { get { return DrawingColor.FromArgb(20, 20, 22); } }
-            public override DrawingColor ImageMarginGradientBegin { get { return DrawingColor.FromArgb(20, 20, 22); } }
-            public override DrawingColor ImageMarginGradientMiddle { get { return DrawingColor.FromArgb(20, 20, 22); } }
-            public override DrawingColor ImageMarginGradientEnd { get { return DrawingColor.FromArgb(20, 20, 22); } }
-            public override DrawingColor MenuBorder { get { return DrawingColor.FromArgb(46, 46, 51); } }
-            public override DrawingColor MenuItemBorder { get { return DrawingColor.FromArgb(63, 63, 70); } }
-            public override DrawingColor MenuItemSelected { get { return DrawingColor.FromArgb(39, 39, 42); } }
+            private readonly bool _isDark;
+            public ThemedColorTable(bool isDark) { _isDark = isDark; }
+
+            public override DrawingColor ToolStripDropDownBackground { get { return _isDark ? DrawingColor.FromArgb(20, 20, 22) : DrawingColor.FromArgb(255, 255, 255); } }
+            public override DrawingColor ImageMarginGradientBegin { get { return ToolStripDropDownBackground; } }
+            public override DrawingColor ImageMarginGradientMiddle { get { return ToolStripDropDownBackground; } }
+            public override DrawingColor ImageMarginGradientEnd { get { return ToolStripDropDownBackground; } }
+            public override DrawingColor MenuBorder { get { return _isDark ? DrawingColor.FromArgb(46, 46, 51) : DrawingColor.FromArgb(212, 212, 216); } }
+            public override DrawingColor MenuItemBorder { get { return _isDark ? DrawingColor.FromArgb(63, 63, 70) : DrawingColor.FromArgb(212, 212, 216); } }
+            public override DrawingColor MenuItemSelected { get { return _isDark ? DrawingColor.FromArgb(39, 39, 42) : DrawingColor.FromArgb(244, 244, 245); } }
         }
     }
 }
