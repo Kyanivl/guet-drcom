@@ -206,10 +206,12 @@ namespace GuetDrcomGui
             using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 cts.CancelAfter(TimeSpan.FromSeconds(6));
-                var resp = await _http.GetAsync(StatusUrl, cts.Token);
-                var bytes = await resp.Content.ReadAsByteArrayAsync();
-                string page = DecodeGbkPreferred(bytes);
-                return page.Contains("注销页");
+                using (var resp = await _http.GetAsync(StatusUrl, cts.Token))
+                {
+                    var bytes = await resp.Content.ReadAsByteArrayAsync();
+                    string page = DecodeGbkPreferred(bytes);
+                    return page.Contains("注销页");
+                }
             }
         }
 
@@ -274,9 +276,11 @@ namespace GuetDrcomGui
             using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 cts.CancelAfter(timeout);
-                var resp = await _http.GetAsync(url, cts.Token);
-                var bytes = await resp.Content.ReadAsByteArrayAsync();
-                return DecodeUtf8OrGbk(bytes);
+                using (var resp = await _http.GetAsync(url, cts.Token))
+                {
+                    var bytes = await resp.Content.ReadAsByteArrayAsync();
+                    return DecodeUtf8OrGbk(bytes);
+                }
             }
         }
 

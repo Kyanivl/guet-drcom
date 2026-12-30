@@ -88,14 +88,13 @@ namespace GuetDrcomGui
         {
             if (double.IsNaN(left) || double.IsNaN(top) || double.IsInfinity(left) || double.IsInfinity(top))
                 return false;
-            int cx = (int)(left + Math.Max(width, 200) / 2.0);
-            int cy = (int)(top + Math.Max(height, 100) / 2.0);
-            var pt = new System.Drawing.Point(cx, cy);
-            foreach (var screen in Forms.Screen.AllScreens)
-            {
-                if (screen.WorkingArea.Contains(pt)) return true;
-            }
-            return false;
+            double vLeft = System.Windows.SystemParameters.VirtualScreenLeft;
+            double vTop = System.Windows.SystemParameters.VirtualScreenTop;
+            double vWidth = System.Windows.SystemParameters.VirtualScreenWidth;
+            double vHeight = System.Windows.SystemParameters.VirtualScreenHeight;
+            double cx = left + Math.Max(width, 200) / 2.0;
+            double cy = top + Math.Max(height, 100) / 2.0;
+            return cx >= vLeft && cx <= vLeft + vWidth && cy >= vTop && cy <= vTop + vHeight;
         }
     }
 

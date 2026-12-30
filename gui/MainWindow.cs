@@ -182,6 +182,7 @@ namespace GuetDrcomGui
         private int _selectedCarrierIndex;
         private NetworkSnapshot _network = new NetworkSnapshot();
         private DispatcherTimer _saveFeedbackTimer;
+        private DispatcherTimer _copyFeedbackTimer;
         private DispatcherTimer _netChangeDebounceTimer;
 
         // UI 控件
@@ -326,6 +327,16 @@ namespace GuetDrcomGui
                 {
                     _saveBtn.Content = "保存配置";
                     _saveBtn.Foreground = BrushFromHex(_theme.TextSecondary);
+                }
+            };
+
+            _copyFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
+            _copyFeedbackTimer.Tick += (s, e) =>
+            {
+                _copyFeedbackTimer.Stop();
+                if (_statusSubText != null && !string.IsNullOrEmpty(_lastStatusSub))
+                {
+                    _statusSubText.Text = _lastStatusSub;
                 }
             };
 
@@ -1191,7 +1202,7 @@ namespace GuetDrcomGui
             else if (msg == NativeMethods.WM_TRAYICON)
             {
                 int mouseMsg = lParam.ToInt32() & 0xFFFF;
-                if (mouseMsg == NativeMethods.WM_LBUTTONUP || mouseMsg == NativeMethods.WM_LBUTTONDBLCLK)
+                if (mouseMsg == NativeMethods.WM_LBUTTONUP)
                 {
                     ToggleWindowVisibility();
                     handled = true;
@@ -1244,6 +1255,7 @@ namespace GuetDrcomGui
             CancelActiveLogin();
             NetworkChange.NetworkAddressChanged -= OnSystemNetworkChanged;
             if (_saveFeedbackTimer != null) _saveFeedbackTimer.Stop();
+            if (_copyFeedbackTimer != null) _copyFeedbackTimer.Stop();
             if (_netChangeDebounceTimer != null) _netChangeDebounceTimer.Stop();
             UnregisterTrayIcon();
             if (_trayMenu != null)
@@ -1414,6 +1426,8 @@ namespace GuetDrcomGui
                 Clipboard.SetText(value);
                 AppendLog("已复制 " + label + "：" + value);
                 _statusSubText.Text = "已复制 " + label + "：" + value;
+                _copyFeedbackTimer.Stop();
+                _copyFeedbackTimer.Start();
             }
             catch { }
         }
@@ -1447,24 +1461,32 @@ namespace GuetDrcomGui
             string password = _isPasswordVisible ? (_passwordPlainBox.Text ?? "") : (_passwordBox.Password ?? "");
             string account = studentId + ConfigStore.CarrierSuffixes[_selectedCarrierIndex];
 
+            Mutex opMutex = null;
+            bool opLockAcquired = false;
+            try
+            {
+                opMutex = new Mutex(false, HeadlessChecker.BuildMutexName(_baseDir));
+                try { opLockAcquired = opMutex.WaitOne(TimeSpan.Zero); }
+                catch (AbandonedMutexException) { opLockAcquired = true; }
+            }
+            catch { }
+
+            if (opMutex != null && !opLockAcquired)
+            {
+                opMutex.Dispose();
+                SetStatus("#F59E0B", "请稍候", "后台自动保活正在执行重连，请几秒后重试");
+                AppendLog("! 后台保活任务正在运行，本次手动连接已跳过。");
+                return;
+            }
+
             _isLoggingIn = true;
             _loginCts = new CancellationTokenSource();
             var ct = _loginCts.Token;
 
             SetLoginButtonVisual(true);
             SetBusy(true, true);
-            Mutex opMutex = null;
-            bool opLockAcquired = false;
             try
             {
-                try
-                {
-                    opMutex = new Mutex(false, HeadlessChecker.BuildMutexName(_baseDir));
-                    try { opLockAcquired = opMutex.WaitOne(TimeSpan.FromSeconds(2)); }
-                    catch (AbandonedMutexException) { opLockAcquired = true; }
-                }
-                catch { }
-
                 SetStatus("#A1A1AA", "认证中", "步骤 1/2：正在清理旧会话…");
                 _loginBtn.Content = "取消（清理旧会话…）";
                 AppendLog("[1/2] 正在注销旧会话…");
@@ -1618,6 +1640,24 @@ namespace GuetDrcomGui
                 return;
             }
 
+            Mutex opMutex = null;
+            bool opLockAcquired = false;
+            try
+            {
+                opMutex = new Mutex(false, HeadlessChecker.BuildMutexName(_baseDir));
+                try { opLockAcquired = opMutex.WaitOne(TimeSpan.Zero); }
+                catch (AbandonedMutexException) { opLockAcquired = true; }
+            }
+            catch { }
+
+            if (opMutex != null && !opLockAcquired)
+            {
+                opMutex.Dispose();
+                SetStatus("#F59E0B", "请稍候", "后台自动保活正在运行，请几秒后重试注销");
+                AppendLog("! 后台保活任务正在运行，本次注销已跳过。");
+                return;
+            }
+
             SetBusy(true);
             SetStatus("#A1A1AA", "注销中", "正在向门户发送下线请求…");
             try
@@ -1642,6 +1682,11 @@ namespace GuetDrcomGui
             }
             finally
             {
+                if (opMutex != null)
+                {
+                    if (opLockAcquired) { try { opMutex.ReleaseMutex(); } catch { } }
+                    opMutex.Dispose();
+                }
                 SetBusy(false);
             }
         }

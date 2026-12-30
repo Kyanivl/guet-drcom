@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace GuetDrcomGui
 {
@@ -46,10 +47,12 @@ namespace GuetDrcomGui
                 {
                     if (p != null)
                     {
-                        string stderr = p.StandardError.ReadToEnd();
-                        p.StandardOutput.ReadToEnd();
+                        var errTask = Task.Run(() => p.StandardError.ReadToEnd());
+                        var outTask = Task.Run(() => p.StandardOutput.ReadToEnd());
                         if (p.WaitForExit(4000))
                         {
+                            string stderr = errTask.Wait(1000) ? errTask.Result : "";
+                            outTask.Wait(1000);
                             if (p.ExitCode == 0 ||
                                 (!string.IsNullOrEmpty(stderr) && (stderr.Contains("拒绝访问") || stderr.IndexOf("Access is denied", StringComparison.OrdinalIgnoreCase) >= 0)))
                             {
@@ -182,9 +185,11 @@ Write-Output '已移除自动重连计划任务'
                 };
                 using (var p = Process.Start(psi))
                 {
-                    string stdout = p.StandardOutput.ReadToEnd();
-                    string stderr = p.StandardError.ReadToEnd();
+                    var outTask = Task.Run(() => p.StandardOutput.ReadToEnd());
+                    var errTask = Task.Run(() => p.StandardError.ReadToEnd());
                     p.WaitForExit();
+                    string stdout = outTask.Result;
+                    string stderr = errTask.Result;
                     return Tuple.Create(p.ExitCode, (stdout + "\n" + stderr).Trim());
                 }
             }
